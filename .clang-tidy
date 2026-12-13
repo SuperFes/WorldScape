@@ -1,7 +1,8 @@
 ---
 # Fixed seeds are deliberate (determinism), and operator[] is bounds-checked by the hardened
 # standard library, so the checks for those are off. Signed shifts are well defined since C++20,
-# and fixed-point maths relies on them.
+# and fixed-point maths relies on them. The analyzer's enum-range check fires inside toml++'s
+# flag enums, which are bit sets by design.
 Checks: >
   -*,
   bugprone-*,
@@ -12,6 +13,7 @@ Checks: >
   -cert-msc32-c,
   -cert-msc51-cpp,
   clang-analyzer-*,
+  -clang-analyzer-optin.core.EnumCastOutOfRange,
   concurrency-*,
   cppcoreguidelines-*,
   -cppcoreguidelines-avoid-magic-numbers,
