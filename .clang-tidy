@@ -2,7 +2,8 @@
 # Fixed seeds are deliberate (determinism), and operator[] is bounds-checked by the hardened
 # standard library, so the checks for those are off. Signed shifts are well defined since C++20,
 # and fixed-point maths relies on them. The analyzer's enum-range check fires inside toml++'s
-# flag enums, which are bit sets by design.
+# flag enums, which are bit sets by design. Reference members express non-null, non-owning
+# dependencies in types that are not copyable anyway.
 Checks: >
   -*,
   bugprone-*,
@@ -19,6 +20,7 @@ Checks: >
   -cppcoreguidelines-avoid-magic-numbers,
   -cppcoreguidelines-pro-bounds-constant-array-index,
   -cppcoreguidelines-avoid-do-while,
+  -cppcoreguidelines-avoid-const-or-ref-data-members,
   misc-*,
   -misc-non-private-member-variables-in-classes,
   -misc-include-cleaner,

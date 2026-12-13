@@ -44,3 +44,4 @@ if(WS_BUILD_TESTS)
 endif()
 
 add_subdirectory(libs/core)
+add_subdirectory(libs/engine)
