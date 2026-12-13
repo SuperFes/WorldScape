@@ -45,3 +45,5 @@ endif()
 
 add_subdirectory(libs/core)
 add_subdirectory(libs/engine)
+add_subdirectory(libs/host)
+add_subdirectory(apps/worldscape)

@@ -100,6 +100,8 @@ public:
     [[nodiscard]] bool enabled(ChannelId id, Level level) const noexcept;
 
     void add_sink(std::shared_ptr<Sink> sink);
+    // Delivers everything already submitted, then detaches the sink.
+    void remove_sink(const std::shared_ptr<Sink>& sink);
 
     void submit(Level level, ChannelId channel, std::source_location where, std::string text);
     // Returns once every record submitted before the call has reached every sink.

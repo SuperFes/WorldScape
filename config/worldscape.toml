@@ -1,0 +1,17 @@
+# WorldScape engine configuration. Paths are relative to this file's directory.
+
+[paths]
+var = "../var"          # logs, crash dumps and reports
+
+[log]
+level = "info"
+console = true
+file = true
+directory = "log"       # inside [paths].var
+keep = 5
+
+[log.channels]
+# world = "debug"
+
+[engine]
+modules = []

@@ -198,6 +198,12 @@ void Logger::add_sink(std::shared_ptr<Sink> sink) {
     sinks_.push_back(std::move(sink));
 }
 
+void Logger::remove_sink(const std::shared_ptr<Sink>& sink) {
+    flush();
+    const std::scoped_lock lock(sink_mutex_);
+    std::erase(sinks_, sink);
+}
+
 void Logger::submit(Level level, ChannelId channel, std::source_location where, std::string text) {
     const auto& identity = this_thread();
     Record record{

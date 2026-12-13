@@ -70,3 +70,6 @@ Testing/
 # None y'all
 **/CLAUDE*
 **/AGENTS*
+
+# Runtime output: logs, crash dumps, reports, worlds
+var/

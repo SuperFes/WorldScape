@@ -1,0 +1,64 @@
+# Contributing
+
+## Building
+
+Needs CMake 3.28+, Ninja, and Clang 20+ (primary) or GCC 14+. Dependencies are pinned and fetched by
+[CPM.cmake](https://github.com/cpm-cmake/CPM.cmake) into `.cache/cpm`; `-DWS_USE_SYSTEM_PACKAGES=ON`
+prefers installed packages.
+
+```sh
+cmake --workflow --preset debug                 # configure, build, test
+cmake --preset asan && cmake --build --preset asan && ctest --preset asan
+```
+
+| Preset | Purpose |
+| --- | --- |
+| `debug` | Day-to-day development (Clang) |
+| `release` | Optimised with debug info |
+| `gcc` | Debug with GCC, warnings as errors |
+| `asan` | Address and undefined-behaviour sanitizers |
+| `tsan` | Thread sanitizer |
+| `ci` | Release, warnings as errors |
+
+Build presets use 4 jobs. Run with `build/debug/apps/worldscape/worldscape [--config <file>] [--report]`;
+runtime output (logs, crash dumps, reports) goes under `var/`.
+
+## Layout
+
+Libraries live in `libs/<name>/` with `include/ws/<name>/`, `src/` and `tests/`, declared with
+`ws_add_library()` and `ws_add_tests()`. Executables in `apps/` keep their logic in a tested library
+and have a thin `main.cpp`.
+
+## Code rules
+
+- **C++23, memory-safe subset.** No owning raw pointers, `new`/`delete`, pointer arithmetic, C arrays
+  or C-style casts. The hardened standard library is on in every build, and Clang rejects unsafe
+  buffer use (`-Werror=unsafe-buffer-usage`). The only exception is code that wraps a C API or raw
+  memory: bracket the smallest possible region with `WS_UNSAFE_BUFFER_BEGIN`/`WS_UNSAFE_BUFFER_END`
+  and expose only safe types from it. `grep WS_UNSAFE_BUFFER` lists every such place.
+- **Ownership.** Values, `unique_ptr`, `shared_ptr` and RAII handles own; references and nullable
+  pointers only observe. Views (`span`, `string_view`) are parameters, not stored members.
+- **Errors are values.** Fallible functions return `ws::Result<T>` / `ws::Status`. Config lookups
+  fail on wrong types rather than falling back.
+- **Checked integers.** Sizes, offsets and spatial keys use `ws::checked_*`.
+- **Static dispatch by default.** Virtual interfaces only where the set is open at runtime (modules,
+  log sinks) and never per element in a hot loop.
+- **Determinism.** `-ffp-contract=off` everywhere; generation must give identical bits on every
+  platform and compiler.
+- **Tests for everything**, landed in small steps that each build and pass.
+- **Comments say why, not what.**
+
+## Naming
+
+| Kind | Style | Example |
+| --- | --- | --- |
+| Namespaces, functions, variables | `lower_case` | `ws::log::set_thread_name()` |
+| Types, enums, enum values, concepts, template parameters | `CamelCase` | `ModuleHost`, `Level::Warn` |
+| Private and protected members | `lower_case_` | `channel_` |
+| Macros | `WS_UPPER_CASE` | `WS_ASSERT` |
+
+`.clang-format` and `.clang-tidy` are the authority.
+
+## Commits
+
+Short, imperative, conventional: `feat(core): ...`, `fix(engine): ...`, `build: ...`, `test: ...`.

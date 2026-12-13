@@ -1,5 +1,6 @@
 ws_add_library(core
     SOURCES
+        src/args.cpp
         src/assert.cpp
         src/config.cpp
         src/crash.cpp
@@ -8,6 +9,7 @@ ws_add_library(core
         src/log_sinks.cpp
         src/report.cpp
         src/result.cpp
+        src/stderr.cpp
     PRIVATE_DEPENDS
         tomlplusplus)
 

@@ -130,3 +130,18 @@ world = "trace"
     REQUIRE(bad_level);
     CHECK_FALSE(ws::log::apply_config(logger, *bad_level, "."));
 }
+
+TEST_CASE("a rejected log config changes nothing", "[core][config][log]") {
+    ws::log::Logger::Options options;
+    options.async = false;
+    ws::log::Logger logger(options);
+
+    auto bad = ws::Config::parse(R"(
+level = "error"
+console = false
+file = "yes"
+)");
+    REQUIRE(bad);
+    CHECK_FALSE(ws::log::apply_config(logger, *bad, "."));
+    CHECK(logger.level(ws::log::general) == ws::log::Level::Info);
+}

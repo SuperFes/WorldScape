@@ -238,3 +238,15 @@ TEST_CASE("free functions log through the default logger", "[core][log]") {
     CHECK(recent.back().channel_name == "free-functions");
     CHECK(std::string_view(recent.back().where.file_name()).ends_with("log_tests.cpp"));
 }
+
+TEST_CASE("removed sinks receive what was submitted before, nothing after", "[core][log]") {
+    Logger logger;
+    auto sink = std::make_shared<CaptureSink>();
+    logger.add_sink(sink);
+    logger.submit(Level::Info, ws::log::general, std::source_location::current(), "before");
+    logger.remove_sink(sink);
+    logger.submit(Level::Info, ws::log::general, std::source_location::current(), "after");
+    logger.flush();
+    REQUIRE(sink->records.size() == 1);
+    CHECK(sink->records.front().text == "before");
+}
