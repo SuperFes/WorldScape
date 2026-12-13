@@ -1,0 +1,22 @@
+# Declares a WorldScape library laid out as libs/<name>/{include/ws/<name>,src,tests}:
+#   ws_add_library(<name> SOURCES <src>... [DEPENDS <targets>...] [PRIVATE_DEPENDS <targets>...])
+# Creates target ws_<name> with alias ws::<name>.
+function(ws_add_library name)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "" "" "SOURCES;DEPENDS;PRIVATE_DEPENDS")
+    add_library(ws_${name} ${arg_SOURCES})
+    add_library(ws::${name} ALIAS ws_${name})
+    target_include_directories(ws_${name} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(ws_${name} PUBLIC ${arg_DEPENDS} PRIVATE ${arg_PRIVATE_DEPENDS})
+    ws_target_defaults(ws_${name})
+endfunction()
+
+# Registers a Catch2 test executable for a library: ws_add_tests(<name> <sources>...)
+function(ws_add_tests name)
+    if(NOT WS_BUILD_TESTS)
+        return()
+    endif()
+    add_executable(ws_${name}_tests ${ARGN})
+    target_link_libraries(ws_${name}_tests PRIVATE ws::${name} Catch2::Catch2WithMain)
+    ws_target_defaults(ws_${name}_tests)
+    catch_discover_tests(ws_${name}_tests DISCOVERY_MODE PRE_TEST)
+endfunction()
