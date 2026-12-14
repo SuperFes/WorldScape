@@ -19,7 +19,12 @@ if(WS_BUILD_TESTS)
         GITHUB_REPOSITORY catchorg/Catch2
         VERSION 3.16.1
         SYSTEM YES)
-    list(APPEND CMAKE_MODULE_PATH "${Catch2_SOURCE_DIR}/extras")
+    # A downloaded Catch2 keeps its CMake helpers in extras/; an installed one beside its config.
+    if(Catch2_SOURCE_DIR)
+        list(APPEND CMAKE_MODULE_PATH "${Catch2_SOURCE_DIR}/extras")
+    else()
+        list(APPEND CMAKE_MODULE_PATH "${Catch2_DIR}")
+    endif()
     include(Catch)
 endif()
 
