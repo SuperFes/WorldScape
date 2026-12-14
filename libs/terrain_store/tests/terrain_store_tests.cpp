@@ -356,6 +356,39 @@ TEST_CASE("terrain store finds exactly the edits that reach a chunk", "[terrain_
     CHECK_FALSE(store.edits_affecting(key_at(13, 0, 0, 0), 0));
 }
 
+TEST_CASE("terrain store finds exactly the edits that overlap a region", "[terrain_store][edits]") {
+    auto store = memory_store();
+    const auto small = unwrap(store.append_edit(edit_in(box_m(store, 1, 1, 1, 2, 2, 2))));
+    const auto wide = unwrap(store.append_edit(edit_in(box_m(store, 1, 1, 1, 17, 2, 2))));
+    const auto far = unwrap(store.append_edit(edit_in(box_m(store, 500, 500, 500, 501, 501, 501))));
+    const auto huge =
+        unwrap(store.append_edit(edit_in(box_m(store, 0, 0, 0, 20000, 20000, 20000))));
+
+    // A small region next to the small edit, off any cell boundary.
+    CHECK(sequences(unwrap(store.edits_overlapping(box_m(store, 1.5, 1.5, 1.5, 3, 3, 3), 0))) ==
+          std::vector{small, wide, huge});
+    CHECK(sequences(unwrap(store.edits_overlapping(box_m(store, 2.5, 2.5, 2.5, 3, 3, 3), 0))) ==
+          std::vector{huge});
+    // A region spanning many cells finds small edits inside it.
+    CHECK(sequences(unwrap(store.edits_overlapping(box_m(store, 0, 0, 0, 600, 600, 600), 0))) ==
+          std::vector{small, wide, far, huge});
+    CHECK(sequences(unwrap(store.edits_overlapping(box_m(store, 0, 0, 0, 600, 600, 600), wide))) ==
+          std::vector{far, huge});
+    // Outside the planet's octree.
+    CHECK(unwrap(store.edits_overlapping(box_m(store, -50, -50, -50, -40, -40, -40), 0)).empty());
+
+    // A chunk's own bounds find what edits_affecting() does.
+    const auto& layout = store.layout();
+    for (const std::uint8_t depth : {std::uint8_t{6}, std::uint8_t{10}, std::uint8_t{12}}) {
+        for (const double x : {0.0, 9.0, 300.0, 500.0}) {
+            const auto key =
+                unwrap(layout.chunk_at(box_m(store, x, x, x, x + 1, x + 1, x + 1).min, depth));
+            CHECK(sequences(unwrap(store.edits_overlapping(layout.frame().bounds(key), 0))) ==
+                  sequences(unwrap(store.edits_affecting(key, 0))));
+        }
+    }
+}
+
 TEST_CASE("terrain store never reuses an edit sequence", "[terrain_store][edits]") {
     const ws::testing::TempDir dir{"terrain_store_sequence"};
     const auto file = dir.path() / "planet.wsterrain";

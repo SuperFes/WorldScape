@@ -14,6 +14,7 @@
 #include <mutex>
 #include <set>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace ws::terrain_store {
@@ -348,6 +349,11 @@ struct TerrainStore::Impl {
     terrain::ChunkLayout layout;
 
     Status put(const terrain::Chunk& chunk);
+    // Edits after `after_sequence` whose bounds overlap `region`, found through the index under
+    // `cells`, which must together cover the region.
+    Result<std::vector<EditRecord>> edits_reaching(std::span<const spatial::CellKey> cells,
+                                                   const spatial::WorldBox& region,
+                                                   std::uint64_t after_sequence);
 };
 
 namespace {
@@ -778,39 +784,44 @@ Result<std::optional<EditRecord>> TerrainStore::get_edit(std::uint64_t sequence)
     return read_edit(impl_->statements.get_edit, sequence);
 }
 
-Result<std::vector<EditRecord>> TerrainStore::edits_affecting(spatial::CellKey chunk,
-                                                              std::uint64_t after_sequence) {
-    const std::scoped_lock lock{impl_->mutex};
-    const auto& layout = impl_->layout;
-    if (!layout.is_chunk(chunk)) {
-        return make_error(ErrorCode::InvalidArgument,
-                          std::format("{} is finer than any chunk", chunk.to_string()));
-    }
+Result<std::vector<EditRecord>>
+TerrainStore::Impl::edits_reaching(std::span<const spatial::CellKey> cells,
+                                   const spatial::WorldBox& region, std::uint64_t after_sequence) {
     const auto after = static_cast<std::int64_t>(std::min(after_sequence, max_sequence));
 
-    // Ancestors (and the chunk itself) are single keys; descendants are one range per depth.
+    // An edit reaching a cell is indexed under one of its ancestors (or the cell itself), which
+    // are single keys, or under its descendants, which are one range per depth.
     std::vector<spatial::KeyRange> ranges;
-    for (std::uint8_t depth = 0; depth <= chunk.depth(); ++depth) {
-        const auto bits = chunk.ancestor(depth).value_or(chunk).bits();
-        ranges.push_back({.first = bits, .last = bits});
+    for (const spatial::CellKey cell : cells) {
+        for (std::uint8_t depth = 0; depth <= cell.depth(); ++depth) {
+            const auto bits = cell.ancestor(depth).value_or(cell).bits();
+            ranges.push_back({.first = bits, .last = bits});
+        }
+        for (auto depth = static_cast<std::uint8_t>(cell.depth() + 1);
+             depth <= layout.finest_depth(); ++depth) {
+            const auto range = cell.descendants(depth);
+            WS_ASSERT(range.has_value(), "cell descendants above the finest depth");
+            ranges.push_back({.first = range->first, .last = range->last});
+        }
     }
-    for (auto depth = static_cast<std::uint8_t>(chunk.depth() + 1); depth <= layout.finest_depth();
-         ++depth) {
-        const auto range = chunk.descendants(depth);
-        WS_ASSERT(range.has_value(), "chunk descendants above the finest depth");
-        ranges.push_back({.first = range->first, .last = range->last});
-    }
+    std::ranges::sort(ranges, [](const spatial::KeyRange& a, const spatial::KeyRange& b) {
+        return std::tie(a.first, a.last) < std::tie(b.first, b.last);
+    });
+    const auto [first, last] =
+        std::ranges::unique(ranges, [](const spatial::KeyRange& a, const spatial::KeyRange& b) {
+            return a.first == b.first && a.last == b.last;
+        });
+    ranges.erase(first, last);
 
-    auto sequences = indexed_after(impl_->statements.edits_in_cells, ranges, after);
+    auto sequences = indexed_after(statements.edits_in_cells, ranges, after);
     if (!sequences) {
         return std::unexpected{std::move(sequences.error())};
     }
 
-    // Index cells are coarser than the bounds, so keep only edits that really reach the chunk.
-    const auto box = layout.frame().bounds(chunk);
+    // Index cells are coarser than the bounds, so keep only edits that really reach the region.
     std::vector<EditRecord> edits;
     for (const std::int64_t sequence : *sequences) {
-        auto edit = read_edit(impl_->statements.get_edit, static_cast<std::uint64_t>(sequence));
+        auto edit = read_edit(statements.get_edit, static_cast<std::uint64_t>(sequence));
         if (!edit) {
             return std::unexpected{std::move(edit.error())};
         }
@@ -818,11 +829,32 @@ Result<std::vector<EditRecord>> TerrainStore::edits_affecting(spatial::CellKey c
             return make_error(ErrorCode::Corrupt,
                               std::format("edit {} is indexed but missing", sequence));
         }
-        if (intersects((*edit)->bounds, box)) {
+        if (intersects((*edit)->bounds, region)) {
             edits.push_back(std::move(**edit));
         }
     }
     return edits;
+}
+
+Result<std::vector<EditRecord>> TerrainStore::edits_affecting(spatial::CellKey chunk,
+                                                              std::uint64_t after_sequence) {
+    const std::scoped_lock lock{impl_->mutex};
+    if (!impl_->layout.is_chunk(chunk)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::format("{} is finer than any chunk", chunk.to_string()));
+    }
+    const std::array cells{chunk};
+    return impl_->edits_reaching(cells, impl_->layout.frame().bounds(chunk), after_sequence);
+}
+
+Result<std::vector<EditRecord>> TerrainStore::edits_overlapping(const spatial::WorldBox& region,
+                                                                std::uint64_t after_sequence) {
+    const std::scoped_lock lock{impl_->mutex};
+    const auto span = index_span(impl_->layout, region);
+    if (!span) {
+        return std::vector<EditRecord>{};
+    }
+    return impl_->edits_reaching(span->keys(), region, after_sequence);
 }
 
 Result<std::uint64_t> TerrainStore::latest_edit_sequence() {

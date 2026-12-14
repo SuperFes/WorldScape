@@ -105,6 +105,10 @@ public:
     // replayed onto a copy of the chunk stamped with `after_sequence`.
     [[nodiscard]] Result<std::vector<EditRecord>> edits_affecting(spatial::CellKey chunk,
                                                                   std::uint64_t after_sequence);
+    // Edits after `after_sequence` whose bounds overlap `region`, in sequence order; none for a
+    // region outside the planet's octree.
+    [[nodiscard]] Result<std::vector<EditRecord>> edits_overlapping(const spatial::WorldBox& region,
+                                                                    std::uint64_t after_sequence);
     // 0 when the log is empty.
     [[nodiscard]] Result<std::uint64_t> latest_edit_sequence();
 
