@@ -1,6 +1,9 @@
 ws_add_library(dmath
     SOURCES
-        src/math.cpp)
+        src/math.cpp
+        src/random.cpp)
 
 ws_add_tests(dmath
-    tests/math_tests.cpp)
+    tests/hash_tests.cpp
+    tests/math_tests.cpp
+    tests/random_tests.cpp)
