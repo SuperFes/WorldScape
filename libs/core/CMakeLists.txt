@@ -20,7 +20,8 @@ ws_add_tests(core
     tests/crash_tests.cpp
     tests/log_tests.cpp
     tests/report_tests.cpp
-    tests/result_tests.cpp)
+    tests/result_tests.cpp
+    tests/u128_tests.cpp)
 
 target_compile_definitions(ws_core PRIVATE
     WS_VERSION="${PROJECT_VERSION}"
