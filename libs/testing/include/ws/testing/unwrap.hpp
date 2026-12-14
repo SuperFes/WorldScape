@@ -1,9 +1,11 @@
 #pragma once
 
+#include <expected>
 #include <format>
 #include <optional>
 #include <source_location>
 #include <stdexcept>
+#include <utility>
 
 namespace ws::testing {
 
@@ -18,6 +20,18 @@ template <typename T>
             std::format("unwrap of an empty optional at {}:{}", where.file_name(), where.line()));
     }
     return *value;
+}
+
+// The value of an expected the test expects to hold one; otherwise throws with the error's own
+// description, where E provides describe(). Takes ownership so move-only values can be unwrapped.
+template <typename T, typename E>
+[[nodiscard]] T unwrap(std::expected<T, E>&& result,
+                       std::source_location where = std::source_location::current()) {
+    if (!result.has_value()) {
+        throw std::logic_error(std::format("unwrap of an error at {}:{}: {}", where.file_name(),
+                                           where.line(), result.error().describe()));
+    }
+    return *std::move(result);
 }
 
 } // namespace ws::testing
