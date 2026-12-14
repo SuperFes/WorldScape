@@ -7,6 +7,7 @@
 #include <ws/spatial/units.hpp>
 #include <ws/testing/unwrap.hpp>
 #include <ws/world/history.hpp>
+#include <ws/world/relief.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -97,7 +98,8 @@ TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to th
     for (; std::holds_alternative<model::Uplift>(ops[i]); ++i) {
         const auto& uplift = std::get<model::Uplift>(ops[i]);
         CHECK(uplift.reference_radius == 12500.0);
-        CHECK(std::abs(uplift.height) == 1000.0 * 0.5 / 8.0);
+        CHECK(std::abs(uplift.height) >= 1000.0 * finest_relief_interval_km / 8.0);
+        CHECK(std::abs(uplift.height) <= 1000.0 * relief_interval_km / 8.0);
         CHECK(model::is_valid(ops[i]));
     }
     CHECK(i > 1);
@@ -123,7 +125,7 @@ TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to th
     CHECK(fingerprint(ops) !=
           fingerprint(unwrap(planet_operations(8, sized(12500.0, 1000.0), detail))));
     INFO("fingerprint " << fingerprint(ops));
-    CHECK(fingerprint(ops) == 0x2f07d98efcfb68c6ULL);
+    CHECK(fingerprint(ops) == 0xc56b77f4d56a58d2ULL);
 
     auto bad = sized(12500.0, 1000.0);
     bad.tectonics.plates = 1;

@@ -25,10 +25,14 @@ log::ChannelId channel() {
 // left on the wrong side.
 constexpr std::size_t checked_cells = 257;
 
-// Easing widths in cells: narrow enough for the steepest slopes the simulation resolves, wide
-// enough that gentle ones ramp rather than terrace.
+// Easing widths in cells, each spanning the climb from the contour below to the one above: narrow
+// enough for the steepest slopes the simulation resolves, wide enough that gentle ones ramp
+// rather than terrace.
 constexpr double min_cells = 0.5;
 constexpr double max_cells = 16.0;
+// Contours lie this share of their height above or below the sea apart, within the finest and
+// coarsest intervals: close where the ground lies close to the sea, as most land does.
+constexpr double interval_share = 0.25;
 // Where the sculpted levels stray from the simulation, by up to this many contour intervals.
 constexpr double stray_intervals = 2.0;
 
@@ -42,15 +46,15 @@ struct Level {
 };
 
 // The loop through the kept points of the contour, each easing over the distance the ground takes
-// to climb one interval there.
+// to climb `span_km` there.
 Result<model::SurfaceLoop> loop_through(const geodesic::Contour& contour,
-                                        std::span<const std::size_t> kept, double cell_angle,
-                                        double radius_m) {
+                                        std::span<const std::size_t> kept, double span_km,
+                                        double cell_angle, double radius_m) {
     std::vector<model::SurfaceLoop::Vertex> vertices;
     vertices.reserve(kept.size());
     for (const std::size_t i : kept) {
         const geodesic::ContourPoint& p = contour[i];
-        const double run = p.slope > 0.0 ? relief_interval_km / p.slope : max_cells * cell_angle;
+        const double run = p.slope > 0.0 ? span_km / p.slope : max_cells * cell_angle;
         const double angle = std::clamp(run, min_cells * cell_angle, max_cells * cell_angle);
         vertices.push_back({.direction = p.direction, .width = angle * radius_m});
     }
@@ -60,12 +64,12 @@ Result<model::SurfaceLoop> loop_through(const geodesic::Contour& contour,
 // The contour as an uplift's outline, simplified as far as it stays a loop that does not cross
 // itself; the whole contour, which never does, when no simplification keeps it so. Nothing when
 // even that is no valid loop, as for one too small to tell its points apart.
-std::optional<model::SurfaceLoop> outline(const geodesic::Contour& contour, double cell_angle,
-                                          double radius_m) {
+std::optional<model::SurfaceLoop> outline(const geodesic::Contour& contour, double span_km,
+                                          double cell_angle, double radius_m) {
     double tolerance = 0.25 * cell_angle;
     for (int halvings = 0; halvings <= tolerance_halvings; ++halvings) {
-        if (auto loop = loop_through(contour, geodesic::simplify(contour, tolerance), cell_angle,
-                                     radius_m)) {
+        if (auto loop = loop_through(contour, geodesic::simplify(contour, tolerance), span_km,
+                                     cell_angle, radius_m)) {
             return std::move(*loop);
         }
         tolerance *= 0.5;
@@ -74,7 +78,7 @@ std::optional<model::SurfaceLoop> outline(const geodesic::Contour& contour, doub
     for (std::size_t i = 0; i < every.size(); ++i) {
         every[i] = i;
     }
-    if (auto loop = loop_through(contour, every, cell_angle, radius_m)) {
+    if (auto loop = loop_through(contour, every, span_km, cell_angle, radius_m)) {
         return std::move(*loop);
     }
     return std::nullopt;
@@ -87,13 +91,14 @@ model::SurfaceLoop reversed(const model::SurfaceLoop& loop) {
     return std::move(*flipped);
 }
 
-// Every contour loop at `level` as an uplift of one interval.
+// Every contour loop at `level` as an uplift of `height_km`, easing over the climb of twice that:
+// from the contour below to the one above.
 Level sculpt_level(const geodesic::Grid& grid, std::span<const double> elevation, double level,
-                   double cell_angle, double radius_m, double interval_m, double band_m,
-                   Relief& relief) {
+                   double height_km, double cell_angle, double radius_m, double metres_per_km,
+                   double band_m, Relief& relief) {
     Level found;
     for (const geodesic::Contour& contour : geodesic::contours(grid, elevation, level)) {
-        auto loop = outline(contour, cell_angle, radius_m);
+        auto loop = outline(contour, 2.0 * height_km, cell_angle, radius_m);
         if (!loop) {
             ++relief.dropped_loops;
             continue;
@@ -107,7 +112,7 @@ Level sculpt_level(const geodesic::Grid& grid, std::span<const double> elevation
         found.signs.push_back(sign);
         found.uplifts.push_back(
             model::Uplift{.loop = std::make_shared<const model::SurfaceLoop>(std::move(*loop)),
-                          .height = sign * interval_m,
+                          .height = sign * height_km * metres_per_km,
                           .reference_radius = radius_m,
                           .band = band_m});
     }
@@ -143,54 +148,83 @@ Residue residue_at(const geodesic::Grid& grid, std::span<const double> elevation
     return r;
 }
 
+// Contour levels strictly between `lowest` and `highest`, one at the sea and the rest apart by
+// a share of their height from it.
+std::vector<double> contour_levels(double sea, double lowest, double highest) {
+    const auto gap = [](double from_sea) {
+        return std::clamp(interval_share * from_sea, finest_relief_interval_km, relief_interval_km);
+    };
+    std::vector<double> levels;
+    double level = sea;
+    while (level > lowest) {
+        levels.push_back(level);
+        level -= gap(sea - level);
+    }
+    std::ranges::reverse(levels);
+    level = sea + gap(0.0);
+    while (level < highest) {
+        levels.push_back(level);
+        level += gap(level - sea);
+    }
+    std::erase_if(levels, [&](double l) { return l >= highest; });
+    return levels;
+}
+
 } // namespace
 
 Relief tectonic_relief(const tectonics::Simulation& simulation, double radius_m, double relief_m,
                        double sea_level_m) {
     const geodesic::Grid& grid = simulation.grid();
-    const std::size_t cells = grid.cell_count();
-    std::vector<double> elevation(cells);
-    double lowest = 0.0;
-    double highest = 0.0;
-    for (geodesic::CellId c = 0; c < cells; ++c) {
+    std::vector<double> elevation(grid.cell_count());
+    for (geodesic::CellId c = 0; c < grid.cell_count(); ++c) {
         elevation[c] = simulation.elevation_km(c);
-        lowest = c == 0 ? elevation[c] : std::min(lowest, elevation[c]);
-        highest = c == 0 ? elevation[c] : std::max(highest, elevation[c]);
     }
+    return sculpted_relief(grid, elevation, radius_m, relief_m, sea_level_m);
+}
+
+Relief sculpted_relief(const geodesic::Grid& grid, std::span<const double> elevation,
+                       double radius_m, double relief_m, double sea_level_m) {
+    WS_ASSERT(elevation.size() == grid.cell_count(), "one elevation per cell");
+    const std::size_t cells = grid.cell_count();
+    const auto [low, high] = std::ranges::minmax_element(elevation);
+    const double lowest = cells == 0 ? 0.0 : *low;
+    const double highest = cells == 0 ? 0.0 : *high;
     const double metres_per_km = relief_m / canonical_peak_km;
     const double cell_angle = std::sqrt(4.0 * std::numbers::pi / static_cast<double>(cells));
-    // Levels between contours sit half an interval off the whole intervals from the sea.
     const double sea_km = sea_level_m / metres_per_km;
-    const double half = 0.5 * relief_interval_km;
-    const double base =
-        sea_km + half +
-        (std::floor((lowest - sea_km - half) / relief_interval_km) * relief_interval_km);
+    const std::vector<double> levels = contour_levels(sea_km, lowest, highest);
     const std::size_t step = std::max<std::size_t>(1, cells / checked_cells);
+    // Each contour lifts the ground by half the gaps either side of it, so the ground passes
+    // through the contour's level there; below every contour it stands half a gap down.
+    const auto gap_below = [&](std::size_t k) {
+        if (k > 0) {
+            return levels[k] - levels[k - 1];
+        }
+        return levels.size() > 1 ? levels[1] - levels[0] : 0.0;
+    };
+    const auto gap_above = [&](std::size_t k) {
+        return k + 1 < levels.size() ? levels[k + 1] - levels[k] : gap_below(k);
+    };
 
     Relief relief;
-    int constant_sum = 0;
+    double floor_km = levels.empty() ? 0.5 * (lowest + highest) : levels[0] - (0.5 * gap_below(0));
     std::size_t agree = 0;
     std::size_t checked = 0;
-    for (std::size_t k = 1;; ++k) {
-        // Contours sit midway through each interval, where the easing is half done.
-        const double level = base + ((static_cast<double>(k) - 0.5) * relief_interval_km);
-        if (level >= highest) {
-            break;
-        }
+    for (std::size_t k = 0; k < levels.size(); ++k) {
+        const double height_km = 0.5 * (gap_below(k) + gap_above(k));
         ++relief.levels;
-        Level found = sculpt_level(grid, elevation, level, cell_angle, radius_m,
-                                   relief_interval_km * metres_per_km, relief_m, relief);
-        const Residue residue = residue_at(grid, elevation, level, found, step);
+        Level found = sculpt_level(grid, elevation, levels[k], height_km, cell_angle, radius_m,
+                                   metres_per_km, relief_m, relief);
+        const Residue residue = residue_at(grid, elevation, levels[k], found, step);
         const int constant = residue.most_common();
-        constant_sum += constant;
+        floor_km += static_cast<double>(constant) * height_km;
         agree += static_cast<std::size_t>(std::ranges::count(residue.values, constant));
         checked += residue.values.size();
         for (model::Uplift& u : found.uplifts) {
             relief.uplifts.push_back(std::move(u));
         }
     }
-    relief.base_height_m =
-        (base + (relief_interval_km * static_cast<double>(constant_sum))) * metres_per_km;
+    relief.base_height_m = floor_km * metres_per_km;
     relief.fidelity =
         checked == 0 ? 1.0 : static_cast<double>(agree) / static_cast<double>(checked);
     const double straying = stray_intervals * relief_interval_km;

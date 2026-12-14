@@ -1,6 +1,7 @@
 #include <ws/world/relief.hpp>
 
 #include <ws/dmath/vec3.hpp>
+#include <ws/geodesic/grid.hpp>
 #include <ws/model/evaluate.hpp>
 #include <ws/model/operation_codec.hpp>
 #include <ws/testing/unwrap.hpp>
@@ -85,6 +86,36 @@ TEST_CASE("sculpted relief rebuilds the simulated elevation", "[world][relief]")
     CHECK(offs[offs.size() * 99 / 100] <= 3.5);
 }
 
+TEST_CASE("sculpted relief follows gentle slopes without terracing", "[world][relief]") {
+    // Ground rising evenly from 0.4 km below the sea to 0.2 km above it, as low land does.
+    const auto grid =
+        unwrap(ws::geodesic::Grid::create(ws::geodesic::Grid::frequency_for_cells(2562)));
+    const ws::dmath::Vec3 axis =
+        ws::dmath::normalized(ws::dmath::Vec3{.x = 0.3, .y = -0.2, .z = 1.0});
+    std::vector<double> elevation(grid.cell_count());
+    for (ws::geodesic::CellId c = 0; c < grid.cell_count(); ++c) {
+        elevation[c] = (0.3 * ws::dmath::dot(grid.centre(c), axis)) - 0.1;
+    }
+    const Relief r = sculpted_relief(grid, elevation, radius, relief, 0.0);
+    std::vector<model::Operation> ops{
+        model::ShapeOp{.shape = model::Sphere{.centre = {}, .radius = radius + r.base_height_m},
+                       .combine = model::Combine::Add,
+                       .material = 1}};
+    ops.insert(ops.end(), r.uplifts.begin(), r.uplifts.end());
+    const double metres_per_km = relief / canonical_peak_km;
+    // Off by how much, in the finest contour intervals.
+    std::vector<double> offs;
+    for (ws::geodesic::CellId c = 0; c < grid.cell_count(); c += 3) {
+        const double ground = -model::evaluate(ops, grid.centre(c) * radius, 0.0).distance;
+        offs.push_back(std::abs(ground - (elevation[c] * metres_per_km)) /
+                       (finest_relief_interval_km * metres_per_km));
+    }
+    std::ranges::sort(offs);
+    INFO("median " << offs[offs.size() / 2] << ", 90th " << offs[offs.size() * 9 / 10]);
+    CHECK(offs[offs.size() / 2] <= 0.1);
+    CHECK(offs[offs.size() * 9 / 10] <= 0.25);
+}
+
 TEST_CASE("sculpted ground keeps to the simulation's side of the sea", "[world][relief]") {
     const auto sim = simulate();
     const auto& grid = sim.grid();
@@ -132,5 +163,5 @@ TEST_CASE("sculpted relief is deterministic", "[world][relief][determinism]") {
         }
     }
     INFO("hash " << h);
-    CHECK(h == 0x0d9611df180ab02dULL);
+    CHECK(h == 0x6fc6f857215379e4ULL);
 }

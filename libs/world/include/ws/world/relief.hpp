@@ -1,9 +1,11 @@
 #pragma once
 
+#include <ws/geodesic/grid.hpp>
 #include <ws/model/operation.hpp>
 #include <ws/tectonics/simulation.hpp>
 
 #include <cstddef>
+#include <span>
 #include <vector>
 
 namespace ws::world {
@@ -12,16 +14,17 @@ namespace ws::world {
 // relief is how far its tallest mountains, about 8 km on Earth, rise.
 inline constexpr double canonical_peak_km = 8.0;
 
-// Contour interval of the sculpted relief, in canonical km.
+// Contour intervals of the sculpted relief, in canonical km: the finest near the sea, the
+// coarsest far above or below it.
+inline constexpr double finest_relief_interval_km = 1.0 / 32.0;
 inline constexpr double relief_interval_km = 0.5;
-
 // The relief a tectonic simulation leaves, sculpted: every contour loop of its elevation
-// becomes an uplift raising the ground inside it by one contour interval, easing over the
-// distance the ground takes to climb that interval there. Loops enclosing more than half the
-// sphere lower the smaller side instead, so every uplift stays local; what that leaves over at
-// each level is a constant, carried by the base height. The contours fall on whole intervals
-// from sea level, so the sea level is itself a contour: the coast follows the simulation's, and
-// no stretch of ground is left flat at the height of the sea.
+// becomes an uplift raising the ground inside it by half the intervals either side, easing from
+// the contour below to the one above, so stacked contours build even slopes. Loops enclosing
+// more than half the sphere lower the smaller side instead, so every uplift stays local; what
+// that leaves over at each level is a constant, carried by the base height. One contour lies at
+// sea level, so the coast follows the simulation's, and the rest lie closer together the nearer
+// they are to the sea, where most land lies and the smallest rises show.
 struct Relief {
     // Height above the radius of the sphere the uplifts build on.
     double base_height_m = 0.0;
@@ -43,5 +46,8 @@ struct Relief {
 // `sea_level_m` is the sea's height above the radius.
 [[nodiscard]] Relief tectonic_relief(const tectonics::Simulation& simulation, double radius_m,
                                      double relief_m, double sea_level_m);
+// The same for any elevation over the grid's cells, in canonical km.
+[[nodiscard]] Relief sculpted_relief(const geodesic::Grid& grid, std::span<const double> elevation,
+                                     double radius_m, double relief_m, double sea_level_m);
 
 } // namespace ws::world
