@@ -1,0 +1,192 @@
+#include <ws/model/operation_codec.hpp>
+
+#include "overloaded.hpp"
+
+#include <ws/core/bytes.hpp>
+
+#include <bit>
+#include <format>
+#include <optional>
+
+namespace ws::model {
+
+using detail::Overloaded;
+
+namespace {
+
+enum class ShapeTag : std::uint8_t { Sphere = 0, Capsule = 1 };
+
+void write_f64(ByteWriter& w, double v) {
+    w.write(std::bit_cast<std::uint64_t>(v));
+}
+
+void write_vec(ByteWriter& w, const Vec3& v) {
+    write_f64(w, v.x);
+    write_f64(w, v.y);
+    write_f64(w, v.z);
+}
+
+void write_shape(ByteWriter& w, const Shape& shape) {
+    std::visit(Overloaded{
+                   [&](const Sphere& s) {
+                       w.write(static_cast<std::uint8_t>(ShapeTag::Sphere));
+                       write_vec(w, s.centre);
+                       write_f64(w, s.radius);
+                   },
+                   [&](const Capsule& c) {
+                       w.write(static_cast<std::uint8_t>(ShapeTag::Capsule));
+                       write_vec(w, c.a);
+                       write_vec(w, c.b);
+                       write_f64(w, c.radius);
+                   },
+               },
+               shape);
+}
+
+// Reads in order, remembering the first failure; later reads then return zeros, so a decoder
+// can read every field and check once.
+class Reader {
+public:
+    explicit Reader(std::span<const std::byte> data) noexcept : reader_{data} {}
+
+    template <typename T>
+    T read() {
+        auto v = reader_.read<T>();
+        if (!v) {
+            if (!error_) {
+                error_ = std::move(v.error());
+            }
+            return T{};
+        }
+        return *v;
+    }
+    double f64() { return std::bit_cast<double>(read<std::uint64_t>()); }
+    Vec3 vec() {
+        const double x = f64();
+        const double y = f64();
+        const double z = f64();
+        return Vec3{.x = x, .y = y, .z = z};
+    }
+    Shape shape() {
+        switch (static_cast<ShapeTag>(read<std::uint8_t>())) {
+        case ShapeTag::Sphere: {
+            const Vec3 centre = vec();
+            return Sphere{.centre = centre, .radius = f64()};
+        }
+        case ShapeTag::Capsule: {
+            const Vec3 a = vec();
+            const Vec3 b = vec();
+            return Capsule{.a = a, .b = b, .radius = f64()};
+        }
+        }
+        bad_tag_ = true;
+        return Sphere{};
+    }
+
+    // Parse for running short, Corrupt for an unknown shape or bytes left over.
+    [[nodiscard]] Status finish() const {
+        if (error_) {
+            return std::unexpected{*error_};
+        }
+        if (bad_tag_) {
+            return make_error(ErrorCode::Corrupt, "operation has an unknown shape");
+        }
+        if (!reader_.at_end()) {
+            return make_error(ErrorCode::Corrupt, "operation payload has trailing bytes");
+        }
+        return {};
+    }
+
+private:
+    ByteReader reader_;
+    std::optional<Error> error_;
+    bool bad_tag_ = false;
+};
+
+} // namespace
+
+Result<EncodedOperation> encode(const Operation& op) {
+    if (!is_valid(op)) {
+        return make_error(ErrorCode::InvalidArgument, "operation is not valid");
+    }
+    ByteWriter w;
+    w.write(operation_format_version);
+    const OperationKind kind = std::visit(Overloaded{
+                                              [&](const ShapeOp& o) {
+                                                  w.write(static_cast<std::uint8_t>(o.combine));
+                                                  w.write(o.material);
+                                                  write_f64(w, o.blend);
+                                                  write_shape(w, o.shape);
+                                                  return OperationKind::Boolean;
+                                              },
+                                              [&](const Displace& o) {
+                                                  w.write(static_cast<std::uint8_t>(o.anchor));
+                                                  w.write(static_cast<std::uint8_t>(o.pattern));
+                                                  w.write(static_cast<std::uint8_t>(o.octaves));
+                                                  w.write(o.seed);
+                                                  write_f64(w, o.amplitude);
+                                                  write_f64(w, o.wavelength);
+                                                  write_f64(w, o.gain);
+                                                  write_f64(w, o.reference_radius);
+                                                  return OperationKind::Displace;
+                                              },
+                                              [&](const Paint& o) {
+                                                  w.write(o.material);
+                                                  write_shape(w, o.shape);
+                                                  return OperationKind::Paint;
+                                              },
+                                          },
+                                          op);
+    return EncodedOperation{.kind = kind, .payload = std::move(w).take()};
+}
+
+Result<Operation> decode(std::uint16_t kind, std::span<const std::byte> payload) {
+    if (payload.empty()) {
+        return make_error(ErrorCode::Parse, "operation payload is empty");
+    }
+    Reader r{payload};
+    const auto version = r.read<std::uint8_t>();
+    if (version != operation_format_version) {
+        return make_error(ErrorCode::Unsupported,
+                          std::format("operation format version {}", version));
+    }
+    Operation op;
+    switch (static_cast<OperationKind>(kind)) {
+    case OperationKind::Boolean: {
+        const auto combine = static_cast<Combine>(r.read<std::uint8_t>());
+        const auto material = r.read<terrain::MaterialId>();
+        const double blend = r.f64();
+        op = ShapeOp{.shape = r.shape(), .combine = combine, .blend = blend, .material = material};
+        break;
+    }
+    case OperationKind::Displace: {
+        Displace d;
+        d.anchor = static_cast<Anchor>(r.read<std::uint8_t>());
+        d.pattern = static_cast<Pattern>(r.read<std::uint8_t>());
+        d.octaves = r.read<std::uint8_t>();
+        d.seed = r.read<std::uint64_t>();
+        d.amplitude = r.f64();
+        d.wavelength = r.f64();
+        d.gain = r.f64();
+        d.reference_radius = r.f64();
+        op = d;
+        break;
+    }
+    case OperationKind::Paint: {
+        const auto material = r.read<terrain::MaterialId>();
+        op = Paint{.shape = r.shape(), .material = material};
+        break;
+    }
+    default:
+        return make_error(ErrorCode::Unsupported, std::format("operation kind {}", kind));
+    }
+    if (auto read = r.finish(); !read) {
+        return std::unexpected{std::move(read.error())};
+    }
+    if (!is_valid(op)) {
+        return make_error(ErrorCode::Corrupt, "operation holds values no valid operation has");
+    }
+    return op;
+}
+
+} // namespace ws::model

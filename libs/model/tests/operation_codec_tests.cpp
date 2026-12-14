@@ -1,0 +1,126 @@
+#include <ws/model/operation_codec.hpp>
+
+#include <ws/testing/unwrap.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+using namespace ws::model;
+using ws::testing::unwrap;
+
+namespace {
+
+std::vector<Operation> samples() {
+    return {
+        ShapeOp{.shape = Sphere{.centre = {.x = 1.5, .y = -2.25, .z = 1e6}, .radius = 6371000.0},
+                .combine = Combine::Add,
+                .blend = 0.0,
+                .material = 7},
+        ShapeOp{.shape = Capsule{.a = {.x = 0.1, .y = 0.2, .z = 0.3},
+                                 .b = {.x = -4.0, .y = 5.0, .z = 1.0 / 3.0},
+                                 .radius = 0.75},
+                .combine = Combine::Subtract,
+                .blend = 2.5},
+        ShapeOp{.shape = Sphere{.centre = {}, .radius = 3.0}, .combine = Combine::Intersect},
+        Displace{.seed = 0xfedcba9876543210ULL,
+                 .anchor = Anchor::Volume,
+                 .pattern = Pattern::Ridged,
+                 .amplitude = 12.0,
+                 .wavelength = 0.1,
+                 .octaves = 32,
+                 .gain = 0.55,
+                 .reference_radius = 12500.0},
+        Paint{.shape = Capsule{.a = {}, .b = {.x = 1, .y = 1, .z = 1}, .radius = 0.5},
+              .material = 65535},
+    };
+}
+
+ws::ErrorCode code_of(std::uint16_t kind, const std::vector<std::byte>& payload) {
+    const auto result = decode(kind, payload);
+    REQUIRE_FALSE(result);
+    return result.error().code;
+}
+
+} // namespace
+
+TEST_CASE("operations survive encoding bit for bit", "[model][codec]") {
+    for (const Operation& op : samples()) {
+        const EncodedOperation e = unwrap(encode(op));
+        CHECK(unwrap(decode(static_cast<std::uint16_t>(e.kind), e.payload)) == op);
+    }
+}
+
+TEST_CASE("each operation type has its own kind", "[model][codec]") {
+    const std::vector<Operation> ops = samples();
+    CHECK(unwrap(encode(ops[0])).kind == OperationKind::Boolean);
+    CHECK(unwrap(encode(ops[3])).kind == OperationKind::Displace);
+    CHECK(unwrap(encode(ops[4])).kind == OperationKind::Paint);
+}
+
+TEST_CASE("the payload layout is fixed", "[model][codec]") {
+    const Operation op = Paint{.shape = Sphere{.centre = {.x = 1.0}, .radius = 2.0}, .material = 3};
+    const auto payload = unwrap(encode(op)).payload;
+    REQUIRE(payload.size() == 1 + 2 + 1 + (4 * 8));
+    CHECK(payload[0] == std::byte{operation_format_version});
+    CHECK(payload[1] == std::byte{3});
+    CHECK(payload[2] == std::byte{0});
+    CHECK(payload[3] == std::byte{0});
+    // centre.x = 1.0 is 0x3ff0000000000000, little-endian.
+    CHECK(payload[11] == std::byte{0x3f});
+    CHECK(payload[10] == std::byte{0xf0});
+}
+
+TEST_CASE("invalid operations are not encoded", "[model][codec]") {
+    const Operation op = ShapeOp{.shape = Sphere{.centre = {}, .radius = -1.0}};
+    CHECK(encode(op).error().code == ws::ErrorCode::InvalidArgument);
+}
+
+TEST_CASE("operation decoding classifies what it refuses", "[model][codec]") {
+    const auto shape = unwrap(encode(samples()[1]));
+    const auto kind = static_cast<std::uint16_t>(shape.kind);
+
+    SECTION("empty") {
+        CHECK(code_of(kind, {}) == ws::ErrorCode::Parse);
+    }
+    SECTION("unknown kind") {
+        CHECK(code_of(99, shape.payload) == ws::ErrorCode::Unsupported);
+    }
+    SECTION("newer version") {
+        auto payload = shape.payload;
+        payload[0] = std::byte{2};
+        CHECK(code_of(kind, payload) == ws::ErrorCode::Unsupported);
+    }
+    SECTION("cut short") {
+        for (std::size_t n = 1; n < shape.payload.size(); ++n) {
+            const std::vector<std::byte> cut(
+                shape.payload.begin(), shape.payload.begin() + static_cast<std::ptrdiff_t>(n));
+            REQUIRE(code_of(kind, cut) == ws::ErrorCode::Parse);
+        }
+    }
+    SECTION("trailing bytes") {
+        auto payload = shape.payload;
+        payload.push_back(std::byte{0});
+        CHECK(code_of(kind, payload) == ws::ErrorCode::Corrupt);
+    }
+    SECTION("unknown shape") {
+        auto payload = shape.payload;
+        payload[12] = std::byte{9};
+        CHECK(code_of(kind, payload) == ws::ErrorCode::Corrupt);
+    }
+    SECTION("values no valid operation has") {
+        auto payload = shape.payload;
+        payload[1] = std::byte{7};
+        CHECK(code_of(kind, payload) == ws::ErrorCode::Corrupt);
+        const auto nan_radius = std::bit_cast<double>(0x7ff8000000000000ULL);
+        auto bits = std::bit_cast<std::uint64_t>(nan_radius);
+        auto broken = shape.payload;
+        for (std::size_t i = 0; i < 8; ++i) {
+            broken[broken.size() - 8 + i] = static_cast<std::byte>((bits >> (8U * i)) & 0xFFU);
+        }
+        CHECK(code_of(kind, broken) == ws::ErrorCode::Corrupt);
+    }
+}
