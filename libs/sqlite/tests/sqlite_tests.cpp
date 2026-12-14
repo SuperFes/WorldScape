@@ -1,16 +1,15 @@
 #include <ws/sqlite/sqlite.hpp>
 
+#include <ws/testing/temp_dir.hpp>
 #include <ws/testing/unwrap.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdint>
 #include <filesystem>
-#include <format>
 #include <fstream>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 using ws::testing::unwrap;
@@ -32,28 +31,6 @@ std::vector<std::byte> blob(std::initializer_list<std::uint8_t> values) {
     }
     return out;
 }
-
-// A directory removed again when the test ends. Named per test, since ctest runs tests in parallel.
-class TempDir {
-public:
-    explicit TempDir(std::string_view name)
-        : path_{std::filesystem::temp_directory_path() / std::format("ws_sqlite_{}", name)} {
-        std::filesystem::remove_all(path_);
-        std::filesystem::create_directories(path_);
-    }
-    TempDir(const TempDir&) = delete;
-    TempDir& operator=(const TempDir&) = delete;
-    TempDir(TempDir&&) = delete;
-    TempDir& operator=(TempDir&&) = delete;
-    ~TempDir() {
-        std::error_code ignored;
-        std::filesystem::remove_all(path_, ignored);
-    }
-    [[nodiscard]] const std::filesystem::path& path() const { return path_; }
-
-private:
-    std::filesystem::path path_;
-};
 
 } // namespace
 
@@ -205,7 +182,7 @@ TEST_CASE("sqlite user_version round-trips", "[sqlite]") {
 }
 
 TEST_CASE("sqlite file databases persist and respect open modes", "[sqlite]") {
-    const TempDir dir{"persist"};
+    const ws::testing::TempDir dir{"persist"};
     const auto file = dir.path() / "world.db";
 
     auto missing = ws::sqlite::Database::open(file, {.mode = ws::sqlite::OpenMode::ReadWrite});
@@ -230,7 +207,7 @@ TEST_CASE("sqlite file databases persist and respect open modes", "[sqlite]") {
 }
 
 TEST_CASE("sqlite reports a file that is not a database as corrupt", "[sqlite]") {
-    const TempDir dir{"junk"};
+    const ws::testing::TempDir dir{"junk"};
     const auto file = dir.path() / "junk.db";
     {
         std::ofstream out{file, std::ios::binary};

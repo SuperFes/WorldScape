@@ -1,5 +1,9 @@
 #pragma once
 
+#include <ws/core/result.hpp>
+
+#include <catch2/catch_tostring.hpp>
+
 #include <expected>
 #include <format>
 #include <optional>
@@ -35,3 +39,11 @@ template <typename T, typename E>
 }
 
 } // namespace ws::testing
+
+// Lets a failed CHECK or REQUIRE on a Result show the error instead of "{?}".
+template <typename T>
+struct Catch::StringMaker<ws::Result<T>> {
+    static std::string convert(const ws::Result<T>& result) {
+        return result.has_value() ? std::string{"ok"} : result.error().describe();
+    }
+};
