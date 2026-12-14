@@ -74,6 +74,19 @@ SurfacePaint topsoil(std::shared_ptr<const SurfaceLoop> loop = test::ring({.z = 
                         .octaves = 6};
 }
 
+// Sand 2 m deep along the gorge's course, fraying out up to 8 m either side.
+SurfacePaint sandbar() {
+    SurfacePaint p = topsoil(nullptr);
+    std::vector<SurfacePath::Vertex> v;
+    for (const SurfacePath::Vertex& g : gorge().course->vertices()) {
+        v.push_back({.direction = g.direction, .width = 8.0});
+    }
+    p.course = std::make_shared<const SurfacePath>(SurfacePath::create(std::move(v)).value());
+    p.material = ore;
+    p.depth = 2.0;
+    return p;
+}
+
 Vec3 at_radius(Vec3 direction, double r) {
     return ws::dmath::normalized(direction) * r;
 }
@@ -318,6 +331,29 @@ TEST_CASE("surface paints fray past their loop by at most its width", "[model][e
     CHECK(bare > 20);
 }
 
+TEST_CASE("surface paints along a course fray out to its width either side", "[model][evaluate]") {
+    const std::vector<Operation> ops{planet(), sandbar()};
+    int painted = 0;
+    int bare = 0;
+    for (int i = 0; i < 400; ++i) {
+        // Across the course's first arc, which runs along x near y = 0.02 - 0.03 x.
+        const double x = -0.09 + (0.08 * i / 400.0);
+        const double y = 0.02 - (0.03 * (x + 0.1) / 0.1);
+        const auto at = [&](double off) {
+            return at_radius({.x = x, .y = y + (off / radius), .z = 1.0}, radius - 0.5);
+        };
+        (evaluate(ops, at(4.0), 0.0).material == ore ? painted : bare) += 1;
+        REQUIRE(evaluate(ops, at(9.0), 0.0).material == rock);
+        REQUIRE(evaluate(ops, at(-9.0), 0.0).material == rock);
+    }
+    CHECK(painted > 20);
+    CHECK(bare > 20);
+    // A paint holds a loop or a course, never both.
+    SurfacePaint both = sandbar();
+    both.loop = topsoil().loop;
+    CHECK_FALSE(is_valid(both));
+}
+
 TEST_CASE("a surface paint without a loop coats the whole surface", "[model][evaluate]") {
     SurfacePaint everywhere = topsoil(nullptr);
     const std::vector<Operation> ops{planet(), everywhere};
@@ -438,7 +474,8 @@ TEST_CASE("a prepared region evaluates exactly like each point", "[model][evalua
         topsoil(),
         topsoil(test::ring({.x = 0.12, .y = 0.05, .z = 1.0}, 0.02, 5, 12.0)),
         gorge(),
-        gorge({.width = 12.0, .floor = 0.0, .rise = 4.0, .bed_from = 1003.0, .bed_to = 996.0})};
+        gorge({.width = 12.0, .floor = 0.0, .rise = 4.0, .bed_from = 1003.0, .bed_to = 996.0}),
+        sandbar()};
     ws::dmath::Rng rng{19};
     for (int i = 0; i < 60; ++i) {
         const Vec3 c =
@@ -468,7 +505,8 @@ TEST_CASE("regions refined from a prepared region evaluate exactly like each poi
         topsoil(),
         topsoil(test::ring({.x = 0.12, .y = 0.05, .z = 1.0}, 0.02, 5, 12.0)),
         gorge(),
-        gorge({.width = 12.0, .floor = 0.0, .rise = 4.0, .bed_from = 1003.0, .bed_to = 996.0})};
+        gorge({.width = 12.0, .floor = 0.0, .rise = 4.0, .bed_from = 1003.0, .bed_to = 996.0}),
+        sandbar()};
     ws::dmath::Rng rng{23};
     for (int i = 0; i < 40; ++i) {
         const Vec3 c =
@@ -564,6 +602,7 @@ TEST_CASE("bounds contain every evaluation in the box", "[model][evaluate]") {
         deep_rock(),
         gorge(),
         gorge({.width = 50.0, .floor = 10.0, .rise = 2.0, .top_radius = 1001.0}),
+        sandbar(),
     };
     ws::dmath::Rng rng{33};
     int certain = 0;

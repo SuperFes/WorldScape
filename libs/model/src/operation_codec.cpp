@@ -120,6 +120,20 @@ void write_loop(ByteWriter& w, const SurfaceLoop* loop) {
     }
 }
 
+// A vertex count, zero for no course, then each vertex.
+void write_course(ByteWriter& w, const SurfacePath* course) {
+    if (course == nullptr) {
+        w.write(std::uint32_t{0});
+        return;
+    }
+    const auto vertices = course->vertices();
+    w.write(static_cast<std::uint32_t>(vertices.size()));
+    for (const SurfacePath::Vertex& v : vertices) {
+        write_vec(w, v.direction);
+        write_f64(w, v.width);
+    }
+}
+
 OperationKind write_body(ByteWriter& w, const Operation& op) {
     return std::visit(Overloaded{
                           [&](const ShapeOp& o) {
@@ -166,6 +180,7 @@ OperationKind write_body(ByteWriter& w, const Operation& op) {
                               write_f64(w, o.band);
                               write_f64(w, o.wavelength);
                               write_loop(w, o.loop.get());
+                              write_course(w, o.course.get());
                               return OperationKind::SurfacePaint;
                           },
                           [&](const Valley& o) {
@@ -232,7 +247,35 @@ Result<Uplift> decode_uplift(Reader& r) {
     return o;
 }
 
-Result<SurfacePaint> decode_surface_paint(Reader& r) {
+// A course written by write_course, null for none; the count is checked against the bytes left
+// before anything is allocated for it.
+Result<std::shared_ptr<const SurfacePath>> read_course(Reader& r) {
+    constexpr std::size_t vertex_bytes = 4 * sizeof(std::uint64_t);
+    const auto count = r.read<std::uint32_t>();
+    if (auto read = r.finish(); !read && read.error().code == ErrorCode::Parse) {
+        return std::unexpected{std::move(read.error())};
+    }
+    if (count == 0) {
+        return nullptr;
+    }
+    if (count > r.remaining() / vertex_bytes) {
+        return make_error(ErrorCode::Parse, "surface course is cut short");
+    }
+    std::vector<SurfacePath::Vertex> vertices;
+    vertices.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const Vec3 direction = r.vec();
+        vertices.push_back({.direction = direction, .width = r.f64()});
+    }
+    auto course = SurfacePath::create(std::move(vertices));
+    if (!course) {
+        return make_error(ErrorCode::Corrupt,
+                          std::format("surface course is not valid: {}", course.error().message));
+    }
+    return std::make_shared<const SurfacePath>(std::move(*course));
+}
+
+Result<SurfacePaint> decode_surface_paint(Reader& r, std::uint8_t version) {
     SurfacePaint o;
     o.material = r.read<terrain::MaterialId>();
     o.octaves = r.read<std::uint8_t>();
@@ -246,6 +289,13 @@ Result<SurfacePaint> decode_surface_paint(Reader& r) {
         return std::unexpected{std::move(loop.error())};
     }
     o.loop = std::move(*loop);
+    if (version >= 3) {
+        auto course = read_course(r);
+        if (!course) {
+            return std::unexpected{std::move(course.error())};
+        }
+        o.course = std::move(*course);
+    }
     return o;
 }
 
@@ -302,7 +352,7 @@ Result<Operation> decode(std::uint16_t kind, std::span<const std::byte> payload)
     }
     Reader r{payload};
     const auto version = r.read<std::uint8_t>();
-    if (version != operation_format_version) {
+    if (version < oldest_operation_format_version || version > operation_format_version) {
         return make_error(ErrorCode::Unsupported,
                           std::format("operation format version {}", version));
     }
@@ -351,7 +401,7 @@ Result<Operation> decode(std::uint16_t kind, std::span<const std::byte> payload)
         break;
     }
     case OperationKind::SurfacePaint: {
-        auto paint = decode_surface_paint(r);
+        auto paint = decode_surface_paint(r, version);
         if (!paint) {
             return std::unexpected{std::move(paint.error())};
         }

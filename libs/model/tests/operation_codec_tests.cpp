@@ -56,6 +56,18 @@ std::vector<Operation> samples() {
                      .octaves = 9},
         SurfacePaint{
             .loop = nullptr, .material = 3, .depth = 0.0, .reference_radius = 50.0, .band = 5.0},
+        SurfacePaint{.loop = nullptr,
+                     .course = std::make_shared<const SurfacePath>(
+                         SurfacePath::create({{.direction = {.z = 1.0}, .width = 3.0},
+                                              {.direction = {.x = 0.6, .z = 0.8}, .width = 4.5}})
+                             .value()),
+                     .material = 9,
+                     .depth = 1.0,
+                     .reference_radius = 12500.0,
+                     .band = 900.0,
+                     .seed = 5,
+                     .wavelength = 30.0,
+                     .octaves = 7},
         test::valley({{.x = 0.2, .y = 0.1, .z = 1.0}, {.x = 0.25, .z = 1.0}, {.x = 0.3, .z = 0.9}},
                      {.width = 40.0,
                       .floor = 3.5,
@@ -89,7 +101,8 @@ TEST_CASE("each operation type has its own kind", "[model][codec]") {
     CHECK(unwrap(encode(ops[5])).kind == OperationKind::Paint);
     CHECK(unwrap(encode(ops[6])).kind == OperationKind::Uplift);
     CHECK(unwrap(encode(ops[7])).kind == OperationKind::SurfacePaint);
-    CHECK(unwrap(encode(ops[9])).kind == OperationKind::Valley);
+    CHECK(unwrap(encode(ops[9])).kind == OperationKind::SurfacePaint);
+    CHECK(unwrap(encode(ops[10])).kind == OperationKind::Valley);
 }
 
 TEST_CASE("the payload layout is fixed", "[model][codec]") {
@@ -219,7 +232,7 @@ TEST_CASE("uplift decoding refuses loops it cannot hold", "[model][codec]") {
 }
 
 TEST_CASE("valley decoding refuses courses it cannot hold", "[model][codec]") {
-    const auto valley = unwrap(encode(samples()[9]));
+    const auto valley = unwrap(encode(samples()[10]));
     const auto kind = static_cast<std::uint16_t>(valley.kind);
     // version, two doubles, then the vertex count, then seven doubles per vertex.
     constexpr std::size_t count_at = 1 + (std::size_t{2} * 8);
@@ -243,4 +256,20 @@ TEST_CASE("valley decoding refuses courses it cannot hold", "[model][codec]") {
     // The first bed's sign bit: a negative radius.
     flooded[count_at + 4 + (std::size_t{4} * 8) + 7] ^= std::byte{0x80};
     CHECK(code_of(kind, flooded) == ws::ErrorCode::Corrupt);
+}
+
+TEST_CASE("version 2 operations still decode", "[model][codec]") {
+    // The same layouts but for surface paints, which then had no course after the loop.
+    for (const Operation& op : samples()) {
+        if (const auto* paint = std::get_if<SurfacePaint>(&op);
+            paint != nullptr && paint->course != nullptr) {
+            continue;
+        }
+        EncodedOperation e = unwrap(encode(op));
+        e.payload[0] = std::byte{2};
+        if (e.kind == OperationKind::SurfacePaint) {
+            e.payload.resize(e.payload.size() - 4);
+        }
+        CHECK(unwrap(decode(static_cast<std::uint16_t>(e.kind), e.payload)) == op);
+    }
 }

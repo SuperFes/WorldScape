@@ -207,11 +207,27 @@ Preparation prepare(const LoopView& o, const Box& region,
     return out;
 }
 
-// The edges of a valley's course whose width can reach some point of the region, among `among`
-// when given: none when the valley leaves the region alone.
-std::vector<std::uint32_t> prepare_valley(const Valley& o, const Box& region,
+// A course an operation acts along, out to each vertex's width.
+struct CourseView {
+    const SurfacePath* path = nullptr;
+    double reference_radius = 1.0;
+};
+
+std::optional<CourseView> course_of(const Operation& op) noexcept {
+    if (const auto* v = std::get_if<Valley>(&op)) {
+        return CourseView{.path = v->course.get(), .reference_radius = v->reference_radius};
+    }
+    if (const auto* p = std::get_if<SurfacePaint>(&op); p != nullptr && p->course != nullptr) {
+        return CourseView{.path = p->course.get(), .reference_radius = p->reference_radius};
+    }
+    return std::nullopt;
+}
+
+// The edges of a course whose width can reach some point of the region, among `among` when given:
+// none when an operation along it leaves the region alone.
+std::vector<std::uint32_t> prepare_course(const CourseView& o, const Box& region,
                                           std::optional<std::span<const std::uint32_t>> among) {
-    const SurfacePath& course = *o.course;
+    const SurfacePath& course = *o.path;
     std::vector<std::uint32_t> edges;
     const Vec3 middle = (region.min + region.max) * 0.5;
     const double cone = cone_angle(region, middle);
@@ -332,6 +348,14 @@ bool paints(const SurfacePaint& o, const Evaluator::LoopRegion& region, const Ve
         return true;
     }
     const Vec3 direction = dmath::normalized(p);
+    if (o.course != nullptr) {
+        // Along any arc whose fraying reaches it.
+        const double reach = fringe(o, direction, spacing);
+        return std::ranges::any_of(region.edges, [&](std::uint32_t e) {
+            const SurfacePath::EdgePoint at = o.course->edge_point(e, direction);
+            return at.angle * o.reference_radius < o.course->width_at(e, at.along) * reach;
+        });
+    }
     const SurfaceLoop::Nearest n = o.loop->nearest(direction, region.edges);
     const double beyond = n.signed_angle * o.reference_radius;
     return beyond <= 0.0 || beyond < n.width * fringe(o, direction, spacing);
@@ -352,8 +376,8 @@ Evaluator::Evaluator(std::span<const Operation> ops, const Box& region)
         if (!reaches_box(op, region)) {
             continue;
         }
-        if (const auto* valley = std::get_if<Valley>(&op)) {
-            auto edges = prepare_valley(*valley, region, std::nullopt);
+        if (const auto course = course_of(op)) {
+            auto edges = prepare_course(*course, region, std::nullopt);
             if (!edges.empty()) {
                 active_.push_back(
                     {.op = index, .loop = {.settled = false, .edges = std::move(edges)}});
@@ -385,8 +409,8 @@ Evaluator Evaluator::within(const Box& part) const {
         if (!reaches_box(op, part)) {
             continue;
         }
-        if (const auto* valley = std::get_if<Valley>(&op)) {
-            auto edges = prepare_valley(*valley, part, std::span{a.loop.edges});
+        if (const auto course = course_of(op)) {
+            auto edges = prepare_course(*course, part, std::span{a.loop.edges});
             if (!edges.empty()) {
                 out.active_.push_back(
                     {.op = a.op, .loop = {.settled = false, .edges = std::move(edges)}});

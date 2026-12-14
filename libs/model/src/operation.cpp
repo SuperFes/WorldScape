@@ -55,6 +55,15 @@ Box shell_influence(const SurfaceLoop* loop, double reference_radius, double inn
                            outer);
 }
 
+// The shell cut to the cap around a course widened by its widest vertex.
+Box shell_influence(const SurfacePath& course, double reference_radius, double inner,
+                    double outer) {
+    const double cap = course.cap_angle() >= std::numbers::pi
+                           ? std::numbers::pi
+                           : course.cap_angle() + (course.max_width() / reference_radius);
+    return shell_influence(course.cap_centre(), cap, inner, outer);
+}
+
 bool valid_valley(const Valley& o) {
     if (o.course == nullptr || o.sections == nullptr ||
         o.sections->size() != o.course->vertices().size() || !positive(o.reference_radius) ||
@@ -139,7 +148,8 @@ bool is_valid(const Operation& op) {
                        positive(o.reference_radius) && positive(o.band);
             },
             [](const SurfacePaint& o) {
-                return o.material != terrain::material_none && non_negative(o.depth) &&
+                return (o.loop == nullptr || o.course == nullptr) &&
+                       o.material != terrain::material_none && non_negative(o.depth) &&
                        positive(o.reference_radius) && positive(o.band) && positive(o.wavelength) &&
                        o.octaves >= 1 && o.octaves <= 32;
             },
@@ -165,16 +175,15 @@ Box influence(const Operation& op) {
                                        o.reference_radius + (2.0 * o.band));
             },
             [](const SurfacePaint& o) {
-                return shell_influence(o.loop.get(), o.reference_radius,
-                                       o.reference_radius - o.band, o.reference_radius + o.band);
+                const double inner = o.reference_radius - o.band;
+                const double outer = o.reference_radius + o.band;
+                if (o.course != nullptr) {
+                    return shell_influence(*o.course, o.reference_radius, inner, outer);
+                }
+                return shell_influence(o.loop.get(), o.reference_radius, inner, outer);
             },
             [](const Valley& o) {
-                const SurfacePath& course = *o.course;
-                const double cap =
-                    course.cap_angle() >= std::numbers::pi
-                        ? std::numbers::pi
-                        : course.cap_angle() + (course.max_width() / o.reference_radius);
-                return shell_influence(course.cap_centre(), cap, lowest_bed(o), o.top_radius);
+                return shell_influence(*o.course, o.reference_radius, lowest_bed(o), o.top_radius);
             },
         },
         op);

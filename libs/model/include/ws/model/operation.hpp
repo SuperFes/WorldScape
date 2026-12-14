@@ -122,9 +122,12 @@ struct Uplift {
 // paint reaches out by up to each vertex's width, how far set by fractal surface noise from
 // `wavelength` metres down to the finest detail sampled, so the borders where later paints overlap
 // earlier ones fray naturally at every scale. It acts only within `band` metres of the reference
-// radius. A loop left empty paints the whole surface.
+// radius. A course in place of the loop paints along it, out to each vertex's width either side,
+// frayed the same way; with neither the whole surface is painted.
 struct SurfacePaint {
     std::shared_ptr<const SurfaceLoop> loop;
+    // Initialized explicitly so designated initializers may leave it out.
+    std::shared_ptr<const SurfacePath> course{}; // NOLINT(readability-redundant-member-init)
     terrain::MaterialId material = terrain::material_none;
     double depth = 1.0;
     double reference_radius = 1.0;
@@ -134,7 +137,9 @@ struct SurfacePaint {
     int octaves = 1;
     friend bool operator==(const SurfacePaint& a, const SurfacePaint& b) noexcept {
         const bool same_loop = a.loop == b.loop || (a.loop && b.loop && *a.loop == *b.loop);
-        return same_loop && a.material == b.material && a.depth == b.depth &&
+        const bool same_course =
+            a.course == b.course || (a.course && b.course && *a.course == *b.course);
+        return same_loop && same_course && a.material == b.material && a.depth == b.depth &&
                a.reference_radius == b.reference_radius && a.band == b.band && a.seed == b.seed &&
                a.wavelength == b.wavelength && a.octaves == b.octaves;
     }
