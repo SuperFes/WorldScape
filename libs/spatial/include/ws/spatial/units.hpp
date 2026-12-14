@@ -2,6 +2,7 @@
 
 #include <ws/core/assert.hpp>
 #include <ws/core/checked.hpp>
+#include <ws/dmath/vec3.hpp>
 
 #include <cstdint>
 #include <optional>
@@ -32,13 +33,7 @@ struct WorldPos {
     friend constexpr bool operator==(const WorldPos&, const WorldPos&) noexcept = default;
 };
 
-struct Vec3d {
-    double x = 0.0;
-    double y = 0.0;
-    double z = 0.0;
-
-    friend constexpr bool operator==(const Vec3d&, const Vec3d&) noexcept = default;
-};
+using Vec3d = dmath::Vec3;
 
 // Checked forms for values that come from outside (config, files, network): nullopt on overflow.
 [[nodiscard]] constexpr std::optional<WorldPos> try_translate(WorldPos p, WorldOffset d) noexcept {

@@ -5,7 +5,8 @@ ws_add_library(spatial
         src/octree_frame.cpp
         src/units.cpp
     DEPENDS
-        ws::core)
+        ws::core
+        ws::dmath)
 
 ws_add_tests(spatial
     tests/cell_key_tests.cpp
