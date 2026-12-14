@@ -1,5 +1,7 @@
 #include <ws/tectonics/simulation.hpp>
 
+#include "state.hpp"
+
 #include <ws/core/assert.hpp>
 #include <ws/core/log.hpp>
 #include <ws/dmath/hash.hpp>
@@ -24,63 +26,19 @@ using geodesic::CellId;
 
 namespace {
 
-log::ChannelId channel() {
-    static const log::ChannelId id = log::channel("tectonics");
-    return id;
-}
-
-constexpr std::uint32_t no_slot = std::numeric_limits<std::uint32_t>::max();
-constexpr double deg_to_rad = dmath::pi / 180.0;
-
-// One plate's crust, indexed by cell of the plate's own copy of the grid.
-class PlateCrust {
-public:
-    explicit PlateCrust(std::size_t cells) : slot_(cells, no_slot) {}
-
-    [[nodiscard]] bool has(CellId local) const { return slot_.at(local) != no_slot; }
-    [[nodiscard]] const Crust& at(CellId local) const { return crust_.at(slot_.at(local)); }
-    [[nodiscard]] Crust& at(CellId local) { return crust_.at(slot_.at(local)); }
-    [[nodiscard]] std::size_t size() const noexcept { return crust_.size(); }
-
-    void add(CellId local, const Crust& crust) {
-        WS_ASSERT(!has(local), "plate already has crust at this cell");
-        slot_.at(local) = static_cast<std::uint32_t>(crust_.size());
-        crust_.push_back(crust);
-        cells_.push_back(local);
-    }
-
-private:
-    std::vector<std::uint32_t> slot_;
-    std::vector<Crust> crust_;
-    std::vector<CellId> cells_;
-};
-
-struct Plate {
-    PlateMotion motion;
-    PlateCrust crust;
-};
-
-Vec3 random_direction(dmath::Rng& rng) {
-    const double z = rng.uniform(-1.0, 1.0);
-    const double phi = rng.uniform(0.0, dmath::two_pi);
-    const double r = dmath::sqrt(1.0 - (z * z));
-    const dmath::SinCos sc = dmath::sincos(phi);
-    return {.x = r * sc.cos, .y = r * sc.sin, .z = z};
-}
-
 double angle_between(const Vec3& a, const Vec3& b) {
     return dmath::acos(std::clamp(dmath::dot(a, b), -1.0, 1.0));
 }
 
-// Half the closest spacing between neighbouring cells, in radians.
-double half_min_spacing(const geodesic::Grid& grid) {
+// The smallest angle between neighbouring cell centres, in radians.
+double closest_spacing(const geodesic::Grid& grid) {
     double closest = dmath::pi;
     for (CellId c = 0; c < grid.cell_count(); ++c) {
         for (const CellId n : grid.neighbours(c)) {
             closest = std::min(closest, angle_between(grid.centre(c), grid.centre(n)));
         }
     }
-    return closest * 0.5;
+    return closest;
 }
 
 struct Seed {
@@ -150,19 +108,18 @@ std::vector<double> initial_continents(const Settings& s, const geodesic::Grid& 
 
 } // namespace
 
-struct Simulation::Impl {
-    Settings settings;
-    geodesic::Grid grid;
-    double time_step = 0.0;
-    double time = 0.0;
-    std::uint64_t steps = 0;
-    std::vector<Plate> plates;
-    // World view.
-    std::vector<PlateId> owner;
-    std::vector<CellId> local;
+Vec3 random_direction(dmath::Rng& rng) {
+    const double z = rng.uniform(-1.0, 1.0);
+    const double phi = rng.uniform(0.0, dmath::two_pi);
+    const double r = dmath::sqrt(1.0 - (z * z));
+    const dmath::SinCos sc = dmath::sincos(phi);
+    return {.x = r * sc.cos, .y = r * sc.sin, .z = z};
+}
 
-    Impl(const Settings& s, geodesic::Grid g) : settings(s), grid(std::move(g)) {}
-};
+log::ChannelId log_channel() {
+    static const log::ChannelId id = log::channel("tectonics");
+    return id;
+}
 
 Result<Simulation> Simulation::create(const Settings& s) {
     if (auto valid = validate(s); !valid) {
@@ -172,12 +129,19 @@ Result<Simulation> Simulation::create(const Settings& s) {
     if (!grid) {
         return std::unexpected(grid.error());
     }
-    auto impl = std::make_unique<Impl>(s, *std::move(grid));
+    auto impl = std::make_unique<detail::State>(s, *std::move(grid));
     const geodesic::Grid& g = impl->grid;
     const std::size_t cells = g.cell_count();
     const double max_speed = s.max_speed_deg_per_myr * deg_to_rad;
 
-    impl->time_step = half_min_spacing(g) / max_speed;
+    impl->max_speed = max_speed;
+    // The largest step that keeps every plate under half a cell per step, shortened so a whole
+    // number of steps spans the duration exactly.
+    const double longest_step = (0.5 * closest_spacing(g)) / max_speed;
+    impl->total_steps = static_cast<std::uint64_t>(std::ceil(s.duration_myr / longest_step));
+    impl->time_step = impl->total_steps > 0
+                          ? s.duration_myr / static_cast<double>(impl->total_steps)
+                          : longest_step;
 
     dmath::Rng rng(dmath::derive(s.seed, "tectonics.plates"));
     std::vector<Seed> seeds;
@@ -233,12 +197,16 @@ Result<Simulation> Simulation::create(const Settings& s) {
         impl->local[c] = c;
     }
 
-    log::info(channel(), "planet tectonics: {} cells, {} plates, step {:.3f} Myr", cells,
-              impl->plates.size(), impl->time_step);
+    impl->reset_collisions();
+    impl->rifts = dmath::Rng(dmath::derive(s.seed, "tectonics.rifts"));
+    impl->next_rift = s.rift_interval_myr * impl->rifts.uniform(0.5, 1.5);
+
+    log::info(log_channel(), "planet tectonics: {} cells, {} plates, {} steps of {:.3f} Myr", cells,
+              impl->plates.size(), impl->total_steps, impl->time_step);
     return Simulation(std::move(impl));
 }
 
-Simulation::Simulation(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+Simulation::Simulation(std::unique_ptr<detail::State> state) : impl_(std::move(state)) {}
 Simulation::Simulation(Simulation&&) noexcept = default;
 Simulation& Simulation::operator=(Simulation&&) noexcept = default;
 Simulation::~Simulation() = default;
@@ -254,6 +222,15 @@ double Simulation::time_myr() const noexcept {
 }
 double Simulation::time_step_myr() const noexcept {
     return impl_->time_step;
+}
+std::uint64_t Simulation::steps_taken() const noexcept {
+    return impl_->steps;
+}
+std::uint64_t Simulation::total_steps() const noexcept {
+    return impl_->total_steps;
+}
+bool Simulation::finished() const noexcept {
+    return impl_->steps >= impl_->total_steps;
 }
 std::size_t Simulation::plate_count() const noexcept {
     return impl_->plates.size();

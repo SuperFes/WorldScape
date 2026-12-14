@@ -3,6 +3,7 @@
 #include <ws/dmath/math.hpp>
 #include <ws/testing/unwrap.hpp>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <bit>
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <set>
 #include <string>
+#include <vector>
 
 using namespace ws::tectonics;
 using ws::geodesic::CellId;
@@ -56,6 +58,9 @@ TEST_CASE("settings out of range are refused", "[tectonics]") {
     s.max_speed_deg_per_myr = 0.0;
     CHECK_FALSE(validate(s));
     CHECK_FALSE(Simulation::create(s));
+    s = small();
+    s.rift_interval_myr = 0.5;
+    CHECK_FALSE(validate(s));
 }
 
 TEST_CASE("the initial planet is fully covered by plates", "[tectonics]") {
@@ -111,4 +116,92 @@ TEST_CASE("creation is deterministic", "[tectonics][determinism]") {
     CHECK(fingerprint(unwrap(Simulation::create(other))) != fingerprint(a));
     INFO("hash " << std::to_string(fingerprint(a)));
     CHECK(fingerprint(a) == 0x56b1bbd7d475f01eULL);
+}
+
+TEST_CASE("stepping keeps the planet covered and moves the plates", "[tectonics]") {
+    Simulation sim = unwrap(Simulation::create(small()));
+    std::vector<PlateId> before;
+    before.reserve(sim.grid().cell_count());
+    for (CellId c = 0; c < sim.grid().cell_count(); ++c) {
+        before.push_back(sim.owner(c));
+    }
+    for (int i = 0; i < 40; ++i) {
+        sim.step();
+    }
+    CHECK(sim.steps_taken() == 40);
+    CHECK(sim.time_myr() == Catch::Approx(40.0 * sim.time_step_myr()));
+    std::size_t changed = 0;
+    double youngest_ocean = 1e9;
+    for (CellId c = 0; c < sim.grid().cell_count(); ++c) {
+        REQUIRE(sim.owner(c) < sim.plate_count());
+        const Crust& crust = sim.crust(c);
+        REQUIRE(crust.thickness_km > 0.0);
+        if (crust.type == CrustType::Oceanic) {
+            youngest_ocean = std::fmin(youngest_ocean, crust.age_myr);
+        }
+        changed += sim.owner(c) != before[c] ? 1U : 0U;
+    }
+    // Plates moved several cells, so boundaries shifted; rifts made fresh ocean floor (the
+    // initial floor is at least 5 Myr old).
+    CHECK(changed > sim.grid().cell_count() / 50);
+    CHECK(youngest_ocean < sim.time_step_myr() * 2.0);
+    const Summary summary = sim.summary();
+    CHECK(summary.continental_fraction > 0.2);
+    CHECK(summary.continental_fraction < 0.35);
+}
+
+TEST_CASE("run reaches the configured duration", "[tectonics]") {
+    Settings s = small();
+    s.duration_myr = 10.0;
+    Simulation sim = unwrap(Simulation::create(s));
+    REQUIRE_FALSE(sim.finished());
+    sim.run();
+    CHECK(sim.finished());
+    CHECK(sim.steps_taken() == sim.total_steps());
+    CHECK(sim.time_myr() == Catch::Approx(10.0));
+}
+
+// Over hundreds of Myr arcs, erosion, collision and rifting have to balance: continents neither
+// vanish nor take over, mountains rise and collapse caps them near Earth's, and the plates
+// neither weld into one nor shatter.
+TEST_CASE("a long run settles into an Earth-like planet", "[tectonics]") {
+    for (const std::uint64_t seed : {1ULL, 2ULL, 3ULL}) {
+        Settings s = small();
+        s.seed = seed;
+        s.plates = 12;
+        s.duration_myr = 300.0;
+        Simulation sim = unwrap(Simulation::create(s));
+        sim.run();
+        const Summary summary = sim.summary();
+        double land = 0.0;
+        for (CellId c = 0; c < sim.grid().cell_count(); ++c) {
+            land += sim.elevation_km(c) > 0.0 ? sim.grid().area(c) : 0.0;
+        }
+        land /= 4.0 * ws::dmath::pi;
+        INFO("seed " << seed << " continental " << summary.continental_fraction << " land " << land
+                     << " relief " << summary.lowest_km << ".." << summary.highest_km << " plates "
+                     << summary.plates);
+        CHECK(summary.continental_fraction > 0.2);
+        CHECK(summary.continental_fraction < 0.35);
+        // Part of every continent is drowned margin.
+        CHECK(land < summary.continental_fraction * 0.9);
+        CHECK(land > summary.continental_fraction * 0.4);
+        CHECK(summary.highest_km > 5.0);
+        CHECK(summary.highest_km < 9.5);
+        CHECK(summary.lowest_km > -6.5);
+        CHECK(summary.plates >= 6);
+        CHECK(summary.plates <= 24);
+    }
+}
+
+TEST_CASE("stepping is deterministic", "[tectonics][determinism]") {
+    Simulation a = unwrap(Simulation::create(small()));
+    Simulation b = unwrap(Simulation::create(small()));
+    for (int i = 0; i < 25; ++i) {
+        a.step();
+        b.step();
+    }
+    CHECK(fingerprint(a) == fingerprint(b));
+    INFO("hash " << std::to_string(fingerprint(a)));
+    CHECK(fingerprint(a) == 0xd25b5df6f273b0e1ULL);
 }

@@ -34,6 +34,9 @@ Status validate(const Settings& s) {
     if (!in_closed(s.max_speed_deg_per_myr, 0.0, 10.0) || s.max_speed_deg_per_myr == 0.0) {
         return out_of_range("max_speed_deg_per_myr", s.max_speed_deg_per_myr, "(0, 10]");
     }
+    if (!in_closed(s.rift_interval_myr, 1.0, 10'000.0)) {
+        return out_of_range("rift_interval_myr", s.rift_interval_myr, "[1, 10000]");
+    }
     return {};
 }
 

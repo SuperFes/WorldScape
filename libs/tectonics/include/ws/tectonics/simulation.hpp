@@ -15,6 +15,10 @@ namespace ws::tectonics {
 
 using PlateId = std::uint16_t;
 
+namespace detail {
+struct State;
+} // namespace detail
+
 // A rigid plate turning about its Euler pole.
 struct PlateMotion {
     // Plate frame to world frame.
@@ -50,8 +54,17 @@ public:
     [[nodiscard]] const Settings& settings() const noexcept;
     [[nodiscard]] const geodesic::Grid& grid() const noexcept;
     [[nodiscard]] double time_myr() const noexcept;
-    // Chosen so no plate moves more than half the closest cell spacing per step.
+    // Chosen so no plate moves more than half the closest cell spacing per step, and a whole
+    // number of steps spans the configured duration.
     [[nodiscard]] double time_step_myr() const noexcept;
+    [[nodiscard]] std::uint64_t steps_taken() const noexcept;
+    [[nodiscard]] std::uint64_t total_steps() const noexcept;
+    [[nodiscard]] bool finished() const noexcept;
+
+    // Advances one time step; also allowed past the configured duration.
+    void step();
+    // Steps until the configured duration, logging progress.
+    void run();
 
     [[nodiscard]] std::size_t plate_count() const noexcept;
     [[nodiscard]] const PlateMotion& motion(PlateId plate) const;
@@ -64,10 +77,9 @@ public:
     [[nodiscard]] Summary summary() const;
 
 private:
-    struct Impl;
-    explicit Simulation(std::unique_ptr<Impl> impl);
+    explicit Simulation(std::unique_ptr<detail::State> state);
 
-    std::unique_ptr<Impl> impl_;
+    std::unique_ptr<detail::State> impl_;
 };
 
 } // namespace ws::tectonics

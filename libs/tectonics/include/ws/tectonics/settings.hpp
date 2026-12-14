@@ -19,6 +19,9 @@ struct Settings {
     double duration_myr = 300.0;
     // Angular speed of the fastest plate. Earth's fastest move about 0.9 degrees per Myr.
     double max_speed_deg_per_myr = 0.9;
+    // Mean time between rifts splitting the largest plate; plates locked in continental
+    // collision weld together on their own, so this sets how often supercontinents break up.
+    double rift_interval_myr = 60.0;
 };
 
 // InvalidArgument naming the first setting out of range.
