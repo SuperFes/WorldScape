@@ -1,0 +1,81 @@
+#pragma once
+
+#include <ws/model/shape.hpp>
+#include <ws/terrain/sample.hpp>
+
+#include <cstdint>
+#include <variant>
+
+namespace ws::model {
+
+// The modelling operations shared by generation, editors and players. An operation changes the
+// model's signed distance field and materials; the model is what its operations, applied in
+// history order, make of empty space.
+
+enum class Combine : std::uint8_t {
+    // Solid where the shape or the model is: the shape's material where it is the nearer surface.
+    Add,
+    // Carves the shape out; walls keep the material they cut into.
+    Subtract,
+    // Keeps only what lies inside the shape.
+    Intersect,
+};
+
+// Booleans with a shape. A blend radius above zero rounds the seam where the surfaces meet.
+struct ShapeOp {
+    Shape shape;
+    Combine combine = Combine::Add;
+    double blend = 0.0;
+    terrain::MaterialId material = terrain::material_none;
+
+    friend bool operator==(const ShapeOp&, const ShapeOp&) = default;
+};
+
+// What displacement noise is attached to. Surface noise follows the direction from the planet's
+// centre, so the detail rides with the ground when larger operations raise or lower it; volume
+// noise is fixed in space and gives overhangs and 3D texture.
+enum class Anchor : std::uint8_t { Surface, Volume };
+
+enum class Pattern : std::uint8_t {
+    // Rolling noise, raising and lowering about the surface.
+    Rolling,
+    // Sharp crests, only raising.
+    Ridged,
+};
+
+// Pushes the surface outwards by fractal noise of `amplitude` metres at most. Octaves start at
+// `wavelength` metres and halve; each applies only where the model is sampled finely enough to
+// show it, which is what gives coarser levels of detail the same ground with less detail.
+struct Displace {
+    std::uint64_t seed = 0;
+    Anchor anchor = Anchor::Surface;
+    Pattern pattern = Pattern::Rolling;
+    double amplitude = 1.0;
+    double wavelength = 1.0;
+    int octaves = 1;
+    // Amplitude ratio between successive octaves.
+    double gain = 0.5;
+    // Surface noise is laid out on a sphere of this radius about the planet's centre.
+    double reference_radius = 1.0;
+
+    friend bool operator==(const Displace&, const Displace&) = default;
+};
+
+// Changes the material of whatever is solid inside the shape; never adds or removes solid.
+struct Paint {
+    Shape shape;
+    terrain::MaterialId material = terrain::material_none;
+
+    friend bool operator==(const Paint&, const Paint&) = default;
+};
+
+using Operation = std::variant<ShapeOp, Displace, Paint>;
+
+// Finite parameters within their meaningful ranges; solid-making operations carry a solid
+// material.
+[[nodiscard]] bool is_valid(const Operation& op);
+
+// Every point whose distance or material the operation can change.
+[[nodiscard]] Box influence(const Operation& op);
+
+} // namespace ws::model

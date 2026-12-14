@@ -1,0 +1,253 @@
+#include <ws/model/evaluate.hpp>
+
+#include <ws/dmath/math.hpp>
+#include <ws/dmath/random.hpp>
+#include <ws/dmath/vec3.hpp>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <vector>
+
+using namespace ws::model;
+using Catch::Approx;
+
+namespace {
+
+constexpr ws::terrain::MaterialId rock = 1;
+constexpr ws::terrain::MaterialId soil = 2;
+constexpr ws::terrain::MaterialId ore = 3;
+constexpr double radius = 1000.0;
+
+Operation planet() {
+    return ShapeOp{
+        .shape = Sphere{.centre = {}, .radius = radius}, .combine = Combine::Add, .material = rock};
+}
+
+Displace hills() {
+    return Displace{.seed = 5,
+                    .anchor = Anchor::Surface,
+                    .pattern = Pattern::Rolling,
+                    .amplitude = 40.0,
+                    .wavelength = 400.0,
+                    .octaves = 8,
+                    .gain = 0.5,
+                    .reference_radius = radius};
+}
+
+Vec3 at_radius(Vec3 direction, double r) {
+    return ws::dmath::normalized(direction) * r;
+}
+
+} // namespace
+
+TEST_CASE("empty space has no surface", "[model][evaluate]") {
+    const FieldSample s = evaluate({}, {.x = 1, .y = 2, .z = 3}, 0.0);
+    CHECK(s.distance == far_away);
+    CHECK(s.material == ws::terrain::material_none);
+}
+
+TEST_CASE("adding a shape makes solid of its material", "[model][evaluate]") {
+    const std::vector<Operation> ops{planet()};
+    CHECK(evaluate(ops, {0, 0, 990}, 0.0) == FieldSample{.distance = -10.0, .material = rock});
+    CHECK(evaluate(ops, {0, 0, 1010}, 0.0).distance == 10.0);
+}
+
+TEST_CASE("subtracting carves and keeps the walls' material", "[model][evaluate]") {
+    const std::vector<Operation> ops{
+        planet(), ShapeOp{.shape = Sphere{.centre = {.x = 0, .y = 0, .z = radius}, .radius = 20.0},
+                          .combine = Combine::Subtract}};
+    CHECK(evaluate(ops, {0, 0, radius - 10.0}, 0.0).distance == 10.0);
+    const FieldSample wall = evaluate(ops, {.x = 0, .y = 0, .z = radius - 30.0}, 0.0);
+    CHECK(wall.distance == -10.0);
+    CHECK(wall.material == rock);
+}
+
+TEST_CASE("intersecting keeps only what is inside the shape", "[model][evaluate]") {
+    const std::vector<Operation> ops{
+        planet(),
+        ShapeOp{.shape = Sphere{.centre = {}, .radius = 500.0}, .combine = Combine::Intersect}};
+    CHECK(evaluate(ops, {0, 0, 490}, 0.0).distance == -10.0);
+    CHECK(evaluate(ops, {0, 0, 700}, 0.0).distance == 200.0);
+}
+
+TEST_CASE("blending rounds seams by at most a quarter of the radius", "[model][evaluate]") {
+    const Shape hill = Sphere{.centre = {.x = 0, .y = 0, .z = radius + 50.0}, .radius = 80.0};
+    const std::vector<Operation> sharp{
+        planet(), ShapeOp{.shape = hill, .combine = Combine::Add, .material = soil}};
+    const std::vector<Operation> smooth{
+        planet(), ShapeOp{.shape = hill, .combine = Combine::Add, .blend = 40.0, .material = soil}};
+    ws::dmath::Rng rng{3};
+    for (int i = 0; i < 500; ++i) {
+        const double x = rng.uniform(-200.0, 200.0);
+        const double z = rng.uniform(900.0, 1200.0);
+        const Vec3 p{.x = x, .y = 0.0, .z = z};
+        const double a = evaluate(sharp, p, 0.0).distance;
+        const double b = evaluate(smooth, p, 0.0).distance;
+        REQUIRE(b <= a);
+        REQUIRE(b >= a - 10.0);
+    }
+}
+
+TEST_CASE("surface detail rides with the ground", "[model][evaluate]") {
+    const std::vector<Operation> ops{planet(), hills()};
+    const Vec3 direction{.x = 0.3, .y = -0.5, .z = 0.8};
+    // Along a ray from the centre the displacement is the same at every height: raising the
+    // ground beneath carries the same detail with it.
+    const double offset = evaluate(ops, at_radius(direction, radius), 0.0).distance;
+    for (const double r : {900.0, 980.0, 1030.0, 1100.0}) {
+        CHECK(evaluate(ops, at_radius(direction, r), 0.0).distance ==
+              Approx(offset + (r - radius)).margin(1e-9));
+    }
+    CHECK(std::abs(offset) <= 40.0);
+}
+
+TEST_CASE("ridged displacement only raises", "[model][evaluate]") {
+    Displace ridges = hills();
+    ridges.pattern = Pattern::Ridged;
+    const std::vector<Operation> ops{planet(), ridges};
+    ws::dmath::Rng rng{9};
+    for (int i = 0; i < 300; ++i) {
+        const double x = rng.normal();
+        const double y = rng.normal();
+        const double z = rng.normal();
+        const double d = evaluate(ops, at_radius({.x = x, .y = y, .z = z}, radius), 0.0).distance;
+        REQUIRE(d <= 0.0);
+        REQUIRE(d >= -40.0);
+    }
+}
+
+TEST_CASE("coarser sampling leaves out only the finest detail", "[model][evaluate]") {
+    const std::vector<Operation> ops{planet(), hills()};
+    ws::dmath::Rng rng{21};
+    // At 50 m spacing every octave from 25 m down is skipped and the next fades in; what is left
+    // out is bounded by the amplitude of those octaves.
+    const Displace h = hills();
+    double finest_share = 0.0;
+    double weight = 1.0;
+    double total = 0.0;
+    for (int o = 0; o < h.octaves; ++o) {
+        const double wavelength = h.wavelength / std::exp2(o);
+        total += weight;
+        if (wavelength < 200.0) {
+            finest_share += weight;
+        }
+        weight *= h.gain;
+    }
+    const double left_out = h.amplitude * finest_share / total;
+    double largest = 0.0;
+    for (int i = 0; i < 300; ++i) {
+        const double x = rng.normal();
+        const double y = rng.normal();
+        const double z = rng.normal();
+        const Vec3 p = at_radius({.x = x, .y = y, .z = z}, radius);
+        const double difference =
+            std::abs(evaluate(ops, p, 50.0).distance - evaluate(ops, p, 0.0).distance);
+        REQUIRE(difference <= left_out);
+        largest = std::fmax(largest, difference);
+    }
+    CHECK(largest > 0.0);
+}
+
+TEST_CASE("painting changes material, never shape", "[model][evaluate]") {
+    const Shape vein =
+        Capsule{.a = {.x = 0, .y = 0, .z = 900}, .b = {.x = 0, .y = 0, .z = 1100}, .radius = 5.0};
+    const std::vector<Operation> ops{planet(), Paint{.shape = vein, .material = ore}};
+    const FieldSample inside = evaluate(ops, {.x = 0, .y = 0, .z = 950}, 0.0);
+    CHECK(inside == FieldSample{.distance = -50.0, .material = ore});
+    CHECK(evaluate(ops, {10, 0, 950}, 0.0).material == rock);
+}
+
+TEST_CASE("bounds contain every evaluation in the box", "[model][evaluate]") {
+    Displace ridges = hills();
+    ridges.pattern = Pattern::Ridged;
+    ridges.seed = 8;
+    const std::vector<Operation> ops{
+        planet(),
+        hills(),
+        ShapeOp{.shape = Capsule{.a = {.x = 0, .y = 0, .z = 980},
+                                 .b = {.x = 100, .y = 0, .z = 990},
+                                 .radius = 15.0},
+                .combine = Combine::Subtract,
+                .blend = 6.0},
+        ridges,
+        ShapeOp{.shape = Sphere{.centre = {.x = 50, .y = 50, .z = 1000}, .radius = 30.0},
+                .combine = Combine::Add,
+                .blend = 10.0,
+                .material = soil},
+        Paint{.shape = Sphere{.centre = {.x = 0, .y = 0, .z = 950}, .radius = 60.0},
+              .material = ore},
+    };
+    ws::dmath::Rng rng{33};
+    int certain = 0;
+    for (int i = 0; i < 300; ++i) {
+        const double cx = rng.uniform(-150.0, 150.0);
+        const double cy = rng.uniform(-150.0, 150.0);
+        const double cz = rng.uniform(850.0, 1150.0);
+        const double size = rng.uniform(1.0, 120.0);
+        const Box box =
+            Box{.min = {.x = cx, .y = cy, .z = cz}, .max = {.x = cx, .y = cy, .z = cz}}.expanded(
+                size);
+        const FieldBound b = bound(ops, box);
+        REQUIRE(b.distance.lo <= b.distance.hi);
+        certain += b.material.has_value() ? 1 : 0;
+        for (int j = 0; j < 40; ++j) {
+            const double x = rng.uniform(box.min.x, box.max.x);
+            const double y = rng.uniform(box.min.y, box.max.y);
+            const double z = rng.uniform(box.min.z, box.max.z);
+            const FieldSample s = evaluate(ops, {.x = x, .y = y, .z = z}, rng.uniform(0.0, 20.0));
+            REQUIRE(s.distance >= b.distance.lo);
+            REQUIRE(s.distance <= b.distance.hi);
+            if (b.material) {
+                REQUIRE(s.material == *b.material);
+            }
+        }
+    }
+    CHECK(certain > 0);
+}
+
+TEST_CASE("operations are checked and know their reach", "[model][operation]") {
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    CHECK(is_valid(planet()));
+    CHECK(is_valid(Operation{hills()}));
+    CHECK_FALSE(is_valid(ShapeOp{.shape = Sphere{}, .combine = Combine::Add}));
+    CHECK(is_valid(ShapeOp{.shape = Sphere{}, .combine = Combine::Subtract}));
+    CHECK_FALSE(is_valid(ShapeOp{.shape = Sphere{}, .combine = Combine::Subtract, .blend = -1}));
+    CHECK_FALSE(
+        is_valid(ShapeOp{.shape = Sphere{}, .combine = static_cast<Combine>(7), .material = 1}));
+    Displace d = hills();
+    d.octaves = 0;
+    CHECK_FALSE(is_valid(d));
+    d = hills();
+    d.wavelength = nan;
+    CHECK_FALSE(is_valid(d));
+    d = hills();
+    d.gain = 1.5;
+    CHECK_FALSE(is_valid(d));
+    CHECK_FALSE(is_valid(Paint{.shape = Sphere{}, .material = ws::terrain::material_none}));
+
+    const ShapeOp cut{.shape = Sphere{.centre = {.x = 10, .y = 0, .z = 0}, .radius = 2.0},
+                      .combine = Combine::Subtract,
+                      .blend = 1.0};
+    CHECK(influence(cut) == Box{.min = {7, -3, -3}, .max = {13, 3, 3}});
+    CHECK(influence(Operation{hills()}).is_everywhere());
+    CHECK(influence(ShapeOp{.shape = Sphere{}, .combine = Combine::Intersect}).is_everywhere());
+}
+
+TEST_CASE("evaluation is deterministic", "[model][evaluate][determinism]") {
+    const std::vector<Operation> ops{planet(), hills()};
+    std::uint64_t h = 0xcbf29ce484222325ULL;
+    for (int i = 0; i < 64; ++i) {
+        const Vec3 p = at_radius(
+            {.x = ws::dmath::sin(i * 1.7), .y = ws::dmath::cos(i * 0.3), .z = 0.5}, radius + i);
+        const FieldSample s = evaluate(ops, p, static_cast<double>(i % 4));
+        h = (h ^ std::bit_cast<std::uint64_t>(s.distance)) * 0x100000001b3ULL;
+    }
+    INFO("hash " << std::to_string(h));
+    CHECK(h == 0xda727447e9492664ULL);
+}
