@@ -45,7 +45,12 @@ and have a thin `main.cpp`.
   log sinks) and never per element in a hot loop.
 - **Determinism.** `-ffp-contract=off` everywhere; generation must give identical bits on every
   platform and compiler.
-- **Tests for everything**, landed in small steps that each build and pass.
+- **Tests for everything**, landed in small steps that each build and pass. Take an expected value
+  out of an optional with `ws::testing::unwrap`, not `*` after `REQUIRE`: clang-tidy cannot see
+  through `REQUIRE`.
+- **Spatial values are integers.** Positions are `ws::spatial::WorldPos` (2^-16 m units); octree
+  cells are `CellKey`s interpreted through their `OctreeFrame`. Floats appear only relative to a
+  nearby origin.
 - **Comments say why, not what.**
 
 ## Naming
