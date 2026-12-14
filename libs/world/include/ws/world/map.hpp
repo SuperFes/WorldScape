@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 
 namespace ws::world {
 
@@ -30,10 +31,13 @@ struct Map {
     // Columns where no ground was found, or where the ground reached the top of the octree.
     std::size_t open_columns = 0;
     std::size_t buried_columns = 0;
+    // Columns by the material of the ground they meet.
+    std::map<terrain::MaterialId, std::size_t> ground_materials;
 };
 
-// A shaded relief map of the planet as stored: every column is traced down through the
-// materialized chunks until it meets the ground, so it shows the world, not the generator.
+// A shaded relief map of the planet as stored, coloured by the ground's material: every column is
+// traced down through the materialized chunks until it meets the ground, so it shows the world, not
+// the generator.
 [[nodiscard]] Result<Map> render_map(terrain_store::TerrainStore& store,
                                      const MapSettings& settings);
 

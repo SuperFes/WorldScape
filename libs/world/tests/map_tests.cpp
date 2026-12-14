@@ -6,6 +6,7 @@
 #include <ws/testing/unwrap.hpp>
 #include <ws/world/generation.hpp>
 #include <ws/world/history.hpp>
+#include <ws/world/materials.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -60,6 +61,15 @@ TEST_CASE("a map finds the ground in every column", "[world][map]") {
     CHECK(map.lowest_m < map.highest_m);
     // Pixels are 98 m across the equator, so chunks are read at depth 1, with 64 m samples.
     CHECK(map.depth == 1);
+    // The ground is coated by biome everywhere, and the coats differ.
+    std::size_t columns = 0;
+    for (const auto& [material, count] : map.ground_materials) {
+        CHECK(describe_material(material).has_value());
+        CHECK(material != bedrock);
+        columns += count;
+    }
+    CHECK(columns == std::size_t{64} * 32);
+    CHECK(map.ground_materials.size() > 1);
 }
 
 TEST_CASE("a map shows edits, not just what was generated", "[world][map]") {

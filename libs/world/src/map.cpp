@@ -6,6 +6,7 @@
 #include <ws/spatial/units.hpp>
 #include <ws/terrain/chunk.hpp>
 #include <ws/world/history.hpp>
+#include <ws/world/materials.hpp>
 
 #include <algorithm>
 #include <array>
@@ -42,6 +43,35 @@ public:
     }
 
     [[nodiscard]] double spacing_m() const noexcept { return spacing_m_; }
+
+    // Material of the solid corner nearest the surface among the lattice cell holding p; none
+    // when no corner is solid or p lies outside the octree.
+    Result<terrain::MaterialId> material(const Vec3& p) {
+        std::array<std::uint64_t, 3> base{};
+        const auto last = static_cast<double>(nodes_ - 1);
+        const std::array<double, 3> u{(p.x - origin_.x) / spacing_m_,
+                                      (p.y - origin_.y) / spacing_m_,
+                                      (p.z - origin_.z) / spacing_m_};
+        for (std::size_t a = 0; a < 3; ++a) {
+            if (!std::isfinite(u.at(a)) || u.at(a) < 0.0 || u.at(a) > last) {
+                return terrain::material_none;
+            }
+            base.at(a) = static_cast<std::uint64_t>(std::min(std::floor(u.at(a)), last - 1.0));
+        }
+        terrain::Sample best{.distance = terrain::distance_min, .material = terrain::material_none};
+        for (unsigned corner = 0; corner < 8; ++corner) {
+            auto s = node({base[0] + (corner & 1U), base[1] + ((corner >> 1U) & 1U),
+                           base[2] + ((corner >> 2U) & 1U)});
+            if (!s) {
+                return std::unexpected{std::move(s.error())};
+            }
+            if (s->distance <= 0 && s->distance >= best.distance) {
+                best = *s;
+            }
+        }
+        return best.material;
+    }
+
     [[nodiscard]] std::size_t loads() const noexcept { return loads_; }
 
     // Signed distance in metres; outside the octree counts as far from anything.
@@ -74,7 +104,7 @@ public:
                 const bool high = n.at(a) != base.at(a);
                 w *= high ? t.at(a) : 1.0 - t.at(a);
             }
-            sum += w * *value;
+            sum += w * terrain::distance_spacings(value->distance) * spacing_m_;
         }
         return sum;
     }
@@ -91,7 +121,7 @@ private:
         return terrain::distance_spacings(terrain::distance_max) * spacing_m_;
     }
 
-    Result<double> node(const std::array<std::uint64_t, 3>& n) {
+    Result<terrain::Sample> node(const std::array<std::uint64_t, 3>& n) {
         const auto key = spatial::CellKey::from_coord({.depth = depth_,
                                                        .x = n[0] >> terrain::chunk_log2,
                                                        .y = n[1] >> terrain::chunk_log2,
@@ -118,13 +148,12 @@ private:
         return sample(found->second.chunk, n);
     }
 
-    [[nodiscard]] double sample(const terrain::Chunk& chunk,
-                                const std::array<std::uint64_t, 3>& n) const {
+    [[nodiscard]] static terrain::Sample sample(const terrain::Chunk& chunk,
+                                                const std::array<std::uint64_t, 3>& n) {
         constexpr std::uint64_t mask = terrain::chunk_edge - 1;
-        const terrain::Sample s =
-            chunk.samples.at(static_cast<unsigned>(n[0] & mask), static_cast<unsigned>(n[1] & mask),
-                             static_cast<unsigned>(n[2] & mask));
-        return terrain::distance_spacings(s.distance) * spacing_m_;
+        return chunk.samples.at(static_cast<unsigned>(n[0] & mask),
+                                static_cast<unsigned>(n[1] & mask),
+                                static_cast<unsigned>(n[2] & mask));
     }
 
     void evict() {
@@ -150,7 +179,23 @@ private:
 struct Column {
     double height = 0.0;
     enum class Kind : std::uint8_t { Ground, Open, Buried } kind = Kind::Ground;
+    terrain::MaterialId material = terrain::material_none;
 };
+
+// The ground's material: that of the solid sample nearest the surface around where the column
+// meets it.
+Result<terrain::MaterialId> ground_material(StoredField& field, const Vec3& dir, double r) {
+    for (int k = 0; k < 3; ++k) {
+        auto m = field.material(dir * (r - ((0.25 + k) * field.spacing_m())));
+        if (!m) {
+            return std::unexpected{std::move(m.error())};
+        }
+        if (*m != terrain::material_none) {
+            return *m;
+        }
+    }
+    return terrain::material_none;
+}
 
 // Walks down from the top of the octree, stepping by half the stored distance (displaced ground
 // can be steeper than a true distance field allows) and never less than half a sample, then
@@ -186,7 +231,12 @@ Result<Column> trace(StoredField& field, const Vec3& dir, double top, double rad
         }
         (*m > 0.0 ? above : below) = mid;
     }
-    return Column{.height = (0.5 * (above + below)) - radius, .kind = Column::Kind::Ground};
+    const double ground = 0.5 * (above + below);
+    auto material = ground_material(field, dir, ground);
+    if (!material) {
+        return std::unexpected{std::move(material.error())};
+    }
+    return Column{.height = ground - radius, .kind = Column::Kind::Ground, .material = *material};
 }
 
 struct Stop {
@@ -280,6 +330,7 @@ Result<std::vector<Column>> trace_columns(StoredField& field, const terrain::Chu
             case Column::Kind::Ground:
                 map.lowest_m = std::min(map.lowest_m, column->height);
                 map.highest_m = std::max(map.highest_m, column->height);
+                ++map.ground_materials[column->material];
                 break;
             }
         }
@@ -287,9 +338,22 @@ Result<std::vector<Column>> trace_columns(StoredField& field, const terrain::Chu
     return columns;
 }
 
-// Colours by height above or below the sea, shaded by light from the north-west 45 degrees up;
-// slopes come from neighbouring columns, wrapping in longitude. Columns without ground are
-// magenta when open to the centre and yellow when buried to the top.
+// The sea by its depth and land by its ground's material, or by height where generation did not
+// lay that material, lit by `lambert`.
+image::Rgb colour_of(const Column& c, const MapSettings& settings, double lambert) {
+    const double above_sea = c.height - settings.sea_level_m;
+    if (above_sea < 0.0) {
+        return shaded(ramp(sea, -above_sea / settings.relief_m), 0.85 + (0.15 * lambert));
+    }
+    const auto known = describe_material(c.material);
+    const image::Rgb ground = known ? known->colour : ramp(land, above_sea / settings.relief_m);
+    return shaded(ground, 0.45 + (0.75 * lambert));
+}
+
+// Colours the sea by its depth and land by its ground's material, or by height where generation
+// did not lay that material, shaded by light from the north-west 45 degrees up; slopes come from
+// neighbouring columns, wrapping in longitude. Columns without ground are magenta when open to
+// the centre and yellow when buried to the top.
 void paint(std::span<const Column> columns, const MapSettings& settings, double pixel_m,
            image::Image& image) {
     const std::uint32_t width = image.width();
@@ -316,10 +380,7 @@ void paint(std::span<const Column> columns, const MapSettings& settings, double 
             const double dy = (at(x, up).height - at(x, down).height) / ((down - up) * pixel_m);
             const Vec3 normal = dmath::normalized(Vec3{.x = -dx, .y = -dy, .z = 1.0});
             const double lambert = std::max(dmath::dot(normal, light), 0.0);
-            const double above_sea = c.height - settings.sea_level_m;
-            out = above_sea < 0.0
-                      ? shaded(ramp(sea, -above_sea / settings.relief_m), 0.85 + (0.15 * lambert))
-                      : shaded(ramp(land, above_sea / settings.relief_m), 0.45 + (0.75 * lambert));
+            out = colour_of(c, settings, lambert);
         }
     }
 }
@@ -338,7 +399,8 @@ Result<Map> render_map(terrain_store::TerrainStore& store, const MapSettings& se
     }
     const auto& layout = store.layout();
     const double pixel_m = 2.0 * std::numbers::pi * settings.radius_m / settings.width;
-    Map map{.image = std::move(*image), .depth = depth_for(layout, pixel_m)};
+    Map map{
+        .image = std::move(*image), .depth = depth_for(layout, pixel_m), .ground_materials = {}};
     StoredField field(store, map.depth);
 
     auto columns = trace_columns(field, layout, settings, map);
