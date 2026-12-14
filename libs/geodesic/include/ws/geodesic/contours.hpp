@@ -1,0 +1,36 @@
+#pragma once
+
+#include <ws/dmath/vec3.hpp>
+#include <ws/geodesic/grid.hpp>
+
+#include <cstddef>
+#include <span>
+#include <vector>
+
+namespace ws::geodesic {
+
+struct ContourPoint {
+    dmath::Vec3 direction;
+    // How steeply the field rises across the contour there, in field units per radian.
+    double slope = 0.0;
+};
+
+// A closed contour line, higher values on its left: counter-clockwise around ground above the
+// level, seen from outside the sphere.
+using Contour = std::vector<ContourPoint>;
+
+// Where the field, held at the cells and linear across each triangle, crosses `level`; a cell
+// exactly at the level counts as above it. Each contour point lies on a triangle edge, so the
+// lines follow the field between cells rather than the cells' outlines. `values` has one entry
+// per cell. Points closer together than rounding can tell apart are merged, and lines left
+// with fewer than three points are dropped. Deterministic: the same grid, values and level give the
+// same contours in the same order.
+[[nodiscard]] std::vector<Contour> contours(const Grid& grid, std::span<const double> values,
+                                            double level);
+
+// The points of a closed contour to keep so none left out is farther than `tolerance` radians
+// from the arc between the kept points either side of it (Douglas-Peucker on the sphere), in
+// order. Contours of three points or fewer are kept whole.
+[[nodiscard]] std::vector<std::size_t> simplify(const Contour& contour, double tolerance);
+
+} // namespace ws::geodesic
