@@ -26,9 +26,14 @@ namespace terrain = ws::terrain;
 namespace {
 
 constexpr GenerationSettings small = test::small_planet();
+// A 12.5 km planet's leaves, and its coarsest chunks' samples.
+constexpr StoredDetail detail{.leaf_size_m = 0.25, .coarsest_spacing_m = 1024.0};
 
 GenerationSettings sized(double radius_m, double relief_m) {
-    return {.radius_m = radius_m, .relief_m = relief_m, .tectonics = test::quick_tectonics()};
+    return {.radius_m = radius_m,
+            .relief_m = relief_m,
+            .tectonics = test::quick_tectonics(),
+            .climate = test::quick_climate()};
 }
 
 ws::terrain_store::TerrainStore store(std::uint64_t seed = 9) {
@@ -64,11 +69,21 @@ TEST_CASE("generation settings must describe a planet", "[world][generation]") {
     CHECK_FALSE(validate(sized(100.0, 0.0)));
     CHECK_FALSE(validate(sized(100.0, 100.0)));
     CHECK_FALSE(validate(sized(std::numeric_limits<double>::infinity(), 1.0)));
+    auto flooded = sized(100.0, 10.0);
+    flooded.sea_level_m = 25.0;
+    CHECK_FALSE(validate(flooded));
+    auto soil = sized(100.0, 10.0);
+    soil.soil_depth_m = -1.0;
+    CHECK_FALSE(validate(soil));
+    auto tilted = sized(100.0, 10.0);
+    tilted.climate.axial_tilt_deg = 120.0;
+    CHECK_FALSE(validate(tilted));
 }
 
-TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to the leaf",
+TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to the leaf, coated "
+          "by biome",
           "[world][generation]") {
-    const auto ops = unwrap(planet_operations(7, sized(12500.0, 1000.0), 0.25));
+    const auto ops = unwrap(planet_operations(7, sized(12500.0, 1000.0), detail));
     REQUIRE(ops.size() > 10);
     const auto& sphere = std::get<model::ShapeOp>(ops.front());
     CHECK(sphere.combine == model::Combine::Add);
@@ -77,35 +92,59 @@ TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to th
     const double base = std::get<model::Sphere>(sphere.shape).radius;
     CHECK(base < 12500.0);
     CHECK(base > 12500.0 - 1000.0);
-    for (std::size_t i = 1; i + 2 < ops.size(); ++i) {
+    // Uplifts, then two layers of detail, then the coats.
+    std::size_t i = 1;
+    for (; std::holds_alternative<model::Uplift>(ops[i]); ++i) {
         const auto& uplift = std::get<model::Uplift>(ops[i]);
         CHECK(uplift.reference_radius == 12500.0);
         CHECK(std::abs(uplift.height) == 1000.0 * 0.5 / 8.0);
         CHECK(model::is_valid(ops[i]));
     }
-    for (std::size_t i = ops.size() - 2; i < ops.size(); ++i) {
-        const auto& layer = std::get<model::Displace>(ops[i]);
-        CHECK(layer.anchor == model::Anchor::Surface);
-        CHECK(model::is_valid(ops[i]));
+    CHECK(i > 1);
+    for (const std::size_t layer : {i, i + 1}) {
+        CHECK(std::get<model::Displace>(ops[layer]).anchor == model::Anchor::Surface);
+        CHECK(model::is_valid(ops[layer]));
     }
     // The finest layer reaches down to the leaf size: 125 m halves eight times above 0.25 m.
-    CHECK(std::get<model::Displace>(ops.back()).octaves == 9);
+    CHECK(std::get<model::Displace>(ops[i + 1]).octaves == 9);
+    const std::size_t first_coat = i + 2;
+    REQUIRE(first_coat < ops.size());
+    // The first coat covers everything; the rest each paint one region of a biome.
+    CHECK(std::get<model::SurfacePaint>(ops[first_coat]).loop == nullptr);
+    for (std::size_t c = first_coat; c < ops.size(); ++c) {
+        const auto& coat = std::get<model::SurfacePaint>(ops[c]);
+        CHECK(coat.depth == 2.0);
+        CHECK(describe_material(coat.material).has_value());
+        CHECK(model::is_valid(ops[c]));
+    }
 
     CHECK(fingerprint(ops) ==
-          fingerprint(unwrap(planet_operations(7, sized(12500.0, 1000.0), 0.25))));
+          fingerprint(unwrap(planet_operations(7, sized(12500.0, 1000.0), detail))));
     CHECK(fingerprint(ops) !=
-          fingerprint(unwrap(planet_operations(8, sized(12500.0, 1000.0), 0.25))));
+          fingerprint(unwrap(planet_operations(8, sized(12500.0, 1000.0), detail))));
     INFO("fingerprint " << fingerprint(ops));
-    CHECK(fingerprint(ops) == 0xb776df2119982003ULL);
+    CHECK(fingerprint(ops) == 0x994b1ff2a6423f95ULL);
 
     auto bad = sized(12500.0, 1000.0);
     bad.tectonics.plates = 1;
-    CHECK(planet_operations(7, bad, 0.25).error().code == ws::ErrorCode::InvalidArgument);
+    CHECK(planet_operations(7, bad, detail).error().code == ws::ErrorCode::InvalidArgument);
+    CHECK(planet_operations(7, sized(12500.0, 1000.0),
+                            {.leaf_size_m = 0.25, .coarsest_spacing_m = 0.1})
+              .error()
+              .code == ws::ErrorCode::InvalidArgument);
 }
 
 TEST_CASE("generation records survive encoding and refuse damage", "[world][generation]") {
     const auto data = encode_generation(small);
     CHECK(unwrap(decode_generation(data)) == small);
+    auto everything = small;
+    everything.sea_level_m = -12.5;
+    everything.soil_depth_m = 3.0;
+    everything.climate.axial_tilt_deg = 31.0;
+    everything.climate.rotation_period_h = 9.0;
+    everything.climate.retrograde = true;
+    everything.climate.temperature_offset_c = 2.5;
+    CHECK(unwrap(decode_generation(encode_generation(everything))) == everything);
 
     auto cut = data;
     cut.pop_back();
@@ -137,6 +176,9 @@ TEST_CASE("a planet is generated once into its store", "[world][generation]") {
     auto other_plates = small;
     other_plates.tectonics.plates = 6;
     CHECK(generate(s, other_plates).error().code == ws::ErrorCode::InvalidArgument);
+    auto other_climate = small;
+    other_climate.climate.axial_tilt_deg = 40.0;
+    CHECK(generate(s, other_climate).error().code == ws::ErrorCode::InvalidArgument);
     CHECK(unwrap(s.latest_edit_sequence()) == latest);
 }
 

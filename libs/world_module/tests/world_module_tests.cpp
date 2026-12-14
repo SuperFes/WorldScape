@@ -37,7 +37,9 @@ constexpr const char* small_planet = "seed = 11\n"
                                      "[modules.world.tectonics]\n"
                                      "cells = 642\n"
                                      "plates = 5\n"
-                                     "duration_myr = 40\n";
+                                     "duration_myr = 40\n"
+                                     "[modules.world.climate]\n"
+                                     "cells = 642\n";
 
 struct Host {
     Host() {
@@ -68,9 +70,11 @@ TEST_CASE("world config fills defaults and places files in var", "[world_module]
     CHECK(c.extent.leaf_size_m == 0.25);
     CHECK(c.generation.radius_m == 12'500.0);
     CHECK(c.generation.relief_m == 1'000.0);
-    CHECK(c.sea_level_m == 0.0);
+    CHECK(c.generation.sea_level_m == 0.0);
     CHECK(c.map_width == 1024);
     CHECK(c.generation.tectonics == ws::tectonics::Settings{});
+    CHECK(c.generation.soil_depth_m == 2.0);
+    CHECK(c.generation.climate == ws::climate::Settings{});
 
     const WorldConfig absolute =
         unwrap(read_world_config(world_section("seed = 4\nfile = \"/data/p.db\"\n"), paths()));
@@ -97,6 +101,27 @@ TEST_CASE("world config refuses what no planet can have", "[world_module]") {
           ws::ErrorCode::InvalidArgument);
     CHECK(refused("seed = 1\n[modules.world.tectonics]\ncells = -5\n") ==
           ws::ErrorCode::InvalidArgument);
+    CHECK(refused("seed = 1\nsoil_depth_m = -1\n") == ws::ErrorCode::InvalidArgument);
+    CHECK(refused("seed = 1\n[modules.world.climate]\ntilt = 5\n") ==
+          ws::ErrorCode::InvalidArgument);
+    CHECK(refused("seed = 1\n[modules.world.climate]\naxial_tilt_deg = 100\n") ==
+          ws::ErrorCode::InvalidArgument);
+    CHECK(refused("seed = 1\n[modules.world.climate]\nretrograde = 1\n") != ws::ErrorCode::Unknown);
+}
+
+TEST_CASE("world config reads the climate table", "[world_module]") {
+    const WorldConfig c = unwrap(read_world_config(
+        world_section("seed = 4\nsoil_depth_m = 3.5\n[modules.world.climate]\ncells = 2562\n"
+                      "axial_tilt_deg = 10\nrotation_period_h = 12\nretrograde = true\n"
+                      "temperature_offset_c = -4\n"),
+        paths()));
+    const ws::climate::Settings& k = c.generation.climate;
+    CHECK(c.generation.soil_depth_m == 3.5);
+    CHECK(k.cells == 2562);
+    CHECK(k.axial_tilt_deg == 10.0);
+    CHECK(k.rotation_period_h == 12.0);
+    CHECK(k.retrograde);
+    CHECK(k.temperature_offset_c == -4.0);
 }
 
 TEST_CASE("world config reads the tectonics table", "[world_module]") {

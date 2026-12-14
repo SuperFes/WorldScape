@@ -1,10 +1,12 @@
 #pragma once
 
+#include <ws/climate/settings.hpp>
 #include <ws/core/result.hpp>
 #include <ws/model/operation.hpp>
 #include <ws/tectonics/settings.hpp>
 #include <ws/terrain/sample.hpp>
 #include <ws/terrain_store/terrain_store.hpp>
+#include <ws/world/materials.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -16,11 +18,8 @@ namespace ws::world {
 // Operations recorded by world generation carry this author.
 inline constexpr std::uint64_t generation_author = 0;
 
-// Materials generation lays down.
-inline constexpr terrain::MaterialId bedrock = 1;
-
 // Bumped whenever the same settings would generate different operations.
-inline constexpr std::uint32_t generator_version = 2;
+inline constexpr std::uint32_t generator_version = 3;
 
 // What a planet is generated from, besides the seed and leaf size its store already holds. Sizes
 // of features follow from the radius; heights from the relief, the metres a tall mountain rises.
@@ -30,6 +29,12 @@ struct GenerationSettings {
     // The simulation shaping continents and oceans; its seed is ignored and derived from the
     // planet's.
     tectonics::Settings tectonics;
+    // Height of the sea above the radius: ground below it is sea floor.
+    double sea_level_m = 0.0;
+    // How deep the ground each biome leaves lies over the bedrock.
+    double soil_depth_m = 2.0;
+    // The climate worked out over the sculpted landforms, deciding each region's biome.
+    climate::Settings climate;
 
     friend bool operator==(const GenerationSettings&, const GenerationSettings&) = default;
 };
@@ -38,14 +43,24 @@ struct GenerationSettings {
 [[nodiscard]] std::string describe(const GenerationSettings& settings);
 
 // InvalidArgument unless the radius and relief are finite and positive, with the relief below the
-// radius, and the tectonic settings are valid.
+// radius, the sea level within twice the relief of the radius, the soil depth finite and not
+// negative, and the tectonic and climate settings valid.
 [[nodiscard]] Status validate(const GenerationSettings& settings);
 
 // The planet's first form: plate tectonics run on the planet's seed, its relief sculpted as
 // uplifts on a sphere of bedrock, and displacement adding detail from hills down to the leaf
-// size. InvalidArgument for settings that fail validate().
+// size; then the climate read off that ground, and its biomes coating the surface.
+// InvalidArgument for settings that fail validate().
+// The detail a planet's store holds: the leaf size, its finest, and the sample spacing of its
+// coarsest chunks.
+struct StoredDetail {
+    double leaf_size_m = 0.0;
+    double coarsest_spacing_m = 0.0;
+};
+
 [[nodiscard]] Result<std::vector<model::Operation>>
-planet_operations(std::uint64_t seed, const GenerationSettings& settings, double leaf_size_m);
+planet_operations(std::uint64_t seed, const GenerationSettings& settings,
+                  const StoredDetail& detail);
 
 // The record kept beside the history saying a planet was generated, and from what.
 [[nodiscard]] std::vector<std::byte> encode_generation(const GenerationSettings& settings);

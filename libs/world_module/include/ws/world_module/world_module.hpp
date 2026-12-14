@@ -24,7 +24,6 @@ struct WorldConfig {
     std::uint64_t seed = 0;
     spatial::PlanetExtent extent;
     world::GenerationSettings generation;
-    double sea_level_m = 0.0;
     // Width of the map drawn at startup and attached to reports; 0 draws none.
     std::uint32_t map_width = 0;
 };

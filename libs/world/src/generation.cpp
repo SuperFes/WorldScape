@@ -1,17 +1,27 @@
 #include <ws/world/generation.hpp>
 
+#include "octaves.hpp"
+
+#include <ws/climate/climate.hpp>
 #include <ws/core/bytes.hpp>
 #include <ws/core/log.hpp>
 #include <ws/dmath/hash.hpp>
+#include <ws/dmath/math.hpp>
+#include <ws/geodesic/grid.hpp>
+#include <ws/model/evaluate.hpp>
+#include <ws/model/ground.hpp>
 #include <ws/spatial/units.hpp>
 #include <ws/tectonics/simulation.hpp>
+#include <ws/world/coats.hpp>
 #include <ws/world/history.hpp>
 #include <ws/world/relief.hpp>
 
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
 #include <format>
+#include <numbers>
 
 namespace ws::world {
 
@@ -23,32 +33,103 @@ log::ChannelId channel() {
 }
 
 constexpr std::string_view record_name = "world.generation";
-constexpr std::uint8_t record_format = 2;
-
-// Octaves from `wavelength` down to the leaf size, the finest detail the planet can hold.
-// Halving exactly instead of taking a logarithm keeps the count identical on every machine.
-int octaves_to_leaf(double wavelength, double leaf_size_m) {
-    int octaves = 1;
-    double finest = wavelength * 0.5;
-    while (finest >= leaf_size_m && octaves < 32) {
-        ++octaves;
-        finest *= 0.5;
-    }
-    return octaves;
-}
+constexpr std::uint8_t record_format = 3;
 
 bool positive_finite(double v) {
     return std::isfinite(v) && v > 0.0;
+}
+
+double seconds_since(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+// Sea level may lie this many reliefs from the radius.
+constexpr double reach_reliefs = 2.0;
+// Heights of the detail layers, in reliefs.
+constexpr double hills_reliefs = 0.06;
+constexpr double fine_reliefs = 0.02;
+
+// Coats reach past the ground by this many of the coarsest sample spacings, so the samples of
+// every cell the surface crosses show them at every level of detail.
+constexpr double coat_reach_spacings = 2.0;
+
+// The climate read off the ground the operations make, found within `ground_range` of the
+// centre, and its biomes coating the surface.
+Result<Coats> coat_by_biome(std::span<const model::Operation> ops, std::uint64_t seed,
+                            const GenerationSettings& settings, const StoredDetail& detail,
+                            const model::Interval& ground_range) {
+    const auto started = std::chrono::steady_clock::now();
+    auto grid = geodesic::Grid::create(geodesic::Grid::frequency_for_cells(settings.climate.cells));
+    if (!grid) {
+        return std::unexpected{std::move(grid.error())};
+    }
+    const std::size_t n = grid->cell_count();
+    std::vector<dmath::Vec3> directions(n);
+    for (geodesic::CellId c = 0; c < n; ++c) {
+        directions[c] = grid->centre(c);
+    }
+    // The ground as the climate sees it: at the detail of its cells.
+    const double r = settings.radius_m;
+    const double cell_m =
+        dmath::sqrt(4.0 * std::numbers::pi / static_cast<double>(n)) * settings.radius_m;
+    const auto ground = model::ground_radii(ops, directions, ground_range, cell_m);
+    const double to_canonical_km = canonical_peak_km / settings.relief_m;
+    const double sea = r + settings.sea_level_m;
+    std::vector<double> height_km(n);
+    for (std::size_t c = 0; c < n; ++c) {
+        double radius = ground_range.lo;
+        if (const auto& found = ground[c]) {
+            radius = *found;
+        } else if (model::evaluate(ops, directions[c] * ground_range.hi, cell_m).distance <= 0.0) {
+            // Solid to the top of the range: the ground is beyond it.
+            radius = ground_range.hi;
+        }
+        height_km[c] = (radius - sea) * to_canonical_km;
+    }
+    const double ground_s = seconds_since(started);
+    const auto climate = climate::simulate(*grid, height_km, settings.climate);
+    std::vector<climate::Classified> cells(n);
+    std::array<std::size_t, climate::biome_count> share{};
+    for (std::size_t c = 0; c < n; ++c) {
+        cells[c] = climate::classify(climate[c], height_km[c]);
+        ++share.at(static_cast<std::size_t>(cells[c].biome));
+    }
+    Coats coats = biome_coats(*grid, cells,
+                              {.radius_m = r,
+                               .band_m = std::max(r - ground_range.lo, ground_range.hi - r) +
+                                         (coat_reach_spacings * detail.coarsest_spacing_m),
+                               .depth_m = settings.soil_depth_m,
+                               .leaf_size_m = detail.leaf_size_m,
+                               .seed = seed});
+    std::string shares;
+    for (std::size_t b = 0; b < share.size(); ++b) {
+        if (share.at(b) > 0) {
+            shares +=
+                std::format("{}{} {:.1f}%", shares.empty() ? "" : ", ",
+                            climate::name(static_cast<climate::Biome>(b)),
+                            100.0 * static_cast<double>(share.at(b)) / static_cast<double>(n));
+        }
+    }
+    log::info(channel(),
+              "climate on {} cells: ground read in {:.1f} s, {} biome regions coated with {} "
+              "vertices in {:.1f} s ({} dropped); {}",
+              n, ground_s, coats.regions, coats.vertices, seconds_since(started), coats.dropped,
+              shares);
+    return coats;
 }
 
 } // namespace
 
 std::string describe(const GenerationSettings& s) {
     const tectonics::Settings& t = s.tectonics;
-    return std::format("radius {} m, relief {} m; tectonics on {} cells, {} plates, {} "
-                       "continental, {} Myr at up to {} deg/Myr, rifts every {} Myr",
-                       s.radius_m, s.relief_m, t.cells, t.plates, t.continental_fraction,
-                       t.duration_myr, t.max_speed_deg_per_myr, t.rift_interval_myr);
+    const climate::Settings& c = s.climate;
+    return std::format("radius {} m, relief {} m, sea level {} m, soil {} m; tectonics on {} "
+                       "cells, {} plates, {} continental, {} Myr at up to {} deg/Myr, rifts every "
+                       "{} Myr; climate on {} cells, tilt {} deg, day {} h{}, {:+} C",
+                       s.radius_m, s.relief_m, s.sea_level_m, s.soil_depth_m, t.cells, t.plates,
+                       t.continental_fraction, t.duration_myr, t.max_speed_deg_per_myr,
+                       t.rift_interval_myr, c.cells, c.axial_tilt_deg, c.rotation_period_h,
+                       c.retrograde ? " retrograde" : "", c.temperature_offset_c);
 }
 
 Status validate(const GenerationSettings& settings) {
@@ -59,14 +140,39 @@ Status validate(const GenerationSettings& settings) {
                                       "not radius {} m and relief {} m",
                                       settings.radius_m, settings.relief_m));
     }
-    return tectonics::validate(settings.tectonics);
+    if (!std::isfinite(settings.sea_level_m) ||
+        std::abs(settings.sea_level_m) >= reach_reliefs * settings.relief_m) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::format("the sea level must lie within twice the relief of the "
+                                      "radius, not {} m",
+                                      settings.sea_level_m));
+    }
+    if (!std::isfinite(settings.soil_depth_m) || settings.soil_depth_m < 0.0) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::format("the soil depth must be finite and not negative, not {} m",
+                                      settings.soil_depth_m));
+    }
+    if (auto plates = tectonics::validate(settings.tectonics); !plates) {
+        return plates;
+    }
+    return climate::validate(settings.climate);
 }
 
-Result<std::vector<model::Operation>>
-planet_operations(std::uint64_t seed, const GenerationSettings& settings, double leaf_size_m) {
+Result<std::vector<model::Operation>> planet_operations(std::uint64_t seed,
+                                                        const GenerationSettings& settings,
+                                                        const StoredDetail& detail) {
     if (auto valid = validate(settings); !valid) {
         return std::unexpected{std::move(valid.error())};
     }
+    if (!positive_finite(detail.leaf_size_m) ||
+        !(detail.coarsest_spacing_m >= detail.leaf_size_m) ||
+        !std::isfinite(detail.coarsest_spacing_m)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::format("a planet needs a leaf size and a coarsest spacing no finer, "
+                                      "not {} m and {} m",
+                                      detail.leaf_size_m, detail.coarsest_spacing_m));
+    }
+    const double leaf_size_m = detail.leaf_size_m;
     tectonics::Settings plates = settings.tectonics;
     plates.seed = dmath::derive(seed, "world.tectonics");
     auto simulation = tectonics::Simulation::create(plates);
@@ -76,8 +182,7 @@ planet_operations(std::uint64_t seed, const GenerationSettings& settings, double
     const auto started = std::chrono::steady_clock::now();
     simulation->run();
     log::info(channel(), "tectonics ran {} Myr on {} cells in {:.1f} s", simulation->time_myr(),
-              simulation->grid().cell_count(),
-              std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+              simulation->grid().cell_count(), seconds_since(started));
     const Relief relief = tectonic_relief(*simulation, settings.radius_m, settings.relief_m);
 
     const double r = settings.radius_m;
@@ -100,10 +205,18 @@ planet_operations(std::uint64_t seed, const GenerationSettings& settings, double
                        .material = bedrock});
     ops.insert(ops.end(), relief.uplifts.begin(), relief.uplifts.end());
     // Hills and fine detail the simulation is too coarse to show.
-    ops.emplace_back(layer("world.detail.hills", 0.05 * r, 0.06 * settings.relief_m, 4));
+    ops.emplace_back(layer("world.detail.hills", 0.05 * r, hills_reliefs * settings.relief_m, 4));
     const double fine = 0.01 * r;
-    ops.emplace_back(layer("world.detail.fine", fine, 0.02 * settings.relief_m,
-                           octaves_to_leaf(fine, leaf_size_m)));
+    ops.emplace_back(layer("world.detail.fine", fine, fine_reliefs * settings.relief_m,
+                           detail::octaves_to_leaf(fine, leaf_size_m)));
+    const double layers = (hills_reliefs + fine_reliefs) * settings.relief_m;
+    auto coats =
+        coat_by_biome(ops, seed, settings, detail,
+                      {.lo = r + relief.lowest_m - layers, .hi = r + relief.highest_m + layers});
+    if (!coats) {
+        return std::unexpected{std::move(coats.error())};
+    }
+    ops.insert(ops.end(), coats->paints.begin(), coats->paints.end());
     return ops;
 }
 
@@ -119,6 +232,15 @@ std::vector<std::byte> encode_generation(const GenerationSettings& settings) {
     w.write(static_cast<std::int32_t>(t.plates));
     for (const double v :
          {t.continental_fraction, t.duration_myr, t.max_speed_deg_per_myr, t.rift_interval_myr}) {
+        w.write(std::bit_cast<std::uint64_t>(v));
+    }
+    const climate::Settings& c = settings.climate;
+    w.write(climate::model_version);
+    w.write(std::bit_cast<std::uint64_t>(settings.sea_level_m));
+    w.write(std::bit_cast<std::uint64_t>(settings.soil_depth_m));
+    w.write(c.cells);
+    w.write(static_cast<std::uint8_t>(c.retrograde ? 1 : 0));
+    for (const double v : {c.axial_tilt_deg, c.rotation_period_h, c.temperature_offset_c}) {
         w.write(std::bit_cast<std::uint64_t>(v));
     }
     return std::move(w).take();
@@ -146,8 +268,17 @@ Result<GenerationSettings> decode_generation(std::span<const std::byte> data) {
     const auto duration = r.read<std::uint64_t>();
     const auto speed = r.read<std::uint64_t>();
     const auto rift = r.read<std::uint64_t>();
+    const auto climate_model = r.read<std::uint32_t>();
+    const auto sea = r.read<std::uint64_t>();
+    const auto soil = r.read<std::uint64_t>();
+    const auto climate_cells = r.read<std::uint64_t>();
+    const auto retrograde = r.read<std::uint8_t>();
+    const auto tilt = r.read<std::uint64_t>();
+    const auto period = r.read<std::uint64_t>();
+    const auto offset = r.read<std::uint64_t>();
     if (!model || !radius || !relief || !cells || !plates || !fraction || !duration || !speed ||
-        !rift) {
+        !rift || !climate_model || !sea || !soil || !climate_cells || !retrograde || !tilt ||
+        !period || !offset) {
         return make_error(ErrorCode::Parse, "generation record is cut short");
     }
     if (*model != tectonics::model_version) {
@@ -156,18 +287,34 @@ Result<GenerationSettings> decode_generation(std::span<const std::byte> data) {
                                       "model {}",
                                       *model, tectonics::model_version));
     }
+    if (*climate_model != climate::model_version) {
+        return make_error(ErrorCode::Unsupported,
+                          std::format("the planet's climate was worked out under model {}; this "
+                                      "build works under model {}",
+                                      *climate_model, climate::model_version));
+    }
+    if (*retrograde > 1) {
+        return make_error(ErrorCode::Corrupt, "generation record holds an impossible flag");
+    }
     if (!r.at_end()) {
         return make_error(ErrorCode::Corrupt, "generation record has trailing bytes");
     }
-    GenerationSettings settings{.radius_m = std::bit_cast<double>(*radius),
-                                .relief_m = std::bit_cast<double>(*relief),
-                                .tectonics = {}};
+    GenerationSettings settings;
+    settings.radius_m = std::bit_cast<double>(*radius);
+    settings.relief_m = std::bit_cast<double>(*relief);
     settings.tectonics.cells = *cells;
     settings.tectonics.plates = *plates;
     settings.tectonics.continental_fraction = std::bit_cast<double>(*fraction);
     settings.tectonics.duration_myr = std::bit_cast<double>(*duration);
     settings.tectonics.max_speed_deg_per_myr = std::bit_cast<double>(*speed);
     settings.tectonics.rift_interval_myr = std::bit_cast<double>(*rift);
+    settings.sea_level_m = std::bit_cast<double>(*sea);
+    settings.soil_depth_m = std::bit_cast<double>(*soil);
+    settings.climate.cells = *climate_cells;
+    settings.climate.retrograde = *retrograde == 1;
+    settings.climate.axial_tilt_deg = std::bit_cast<double>(*tilt);
+    settings.climate.rotation_period_h = std::bit_cast<double>(*period);
+    settings.climate.temperature_offset_c = std::bit_cast<double>(*offset);
     if (!validate(settings)) {
         return make_error(ErrorCode::Corrupt, "generation record holds impossible settings");
     }
@@ -205,8 +352,10 @@ Result<Generated> generate(terrain_store::TerrainStore& store, const GenerationS
     }
 
     const spatial::OctreeFrame& frame = store.planet().frame;
-    const double leaf = spatial::units_to_metres(frame.cell_edge(frame.leaf_depth()));
-    auto planned = planet_operations(store.planet().seed, settings, leaf);
+    const StoredDetail detail{
+        .leaf_size_m = spatial::units_to_metres(frame.cell_edge(frame.leaf_depth())),
+        .coarsest_spacing_m = spatial::units_to_metres(store.layout().sample_spacing(0))};
+    auto planned = planet_operations(store.planet().seed, settings, detail);
     if (!planned) {
         return std::unexpected{std::move(planned.error())};
     }

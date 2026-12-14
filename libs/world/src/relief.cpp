@@ -29,6 +29,8 @@ constexpr std::size_t checked_cells = 257;
 // enough that gentle ones ramp rather than terrace.
 constexpr double min_cells = 0.5;
 constexpr double max_cells = 16.0;
+// Where the sculpted levels stray from the simulation, by up to this many contour intervals.
+constexpr double stray_intervals = 2.0;
 
 // Simplification tolerances tried: a quarter of a cell, halved this many times.
 constexpr int tolerance_halvings = 4;
@@ -185,6 +187,9 @@ Relief tectonic_relief(const tectonics::Simulation& simulation, double radius_m,
         (base + (relief_interval_km * static_cast<double>(constant_sum))) * metres_per_km;
     relief.fidelity =
         checked == 0 ? 1.0 : static_cast<double>(agree) / static_cast<double>(checked);
+    const double straying = stray_intervals * relief_interval_km;
+    relief.lowest_m = (lowest - straying) * metres_per_km;
+    relief.highest_m = (highest + straying) * metres_per_km;
     log::info(channel(),
               "relief from {:.2f} to {:.2f} km: {} levels, {} uplifts of {} vertices, {} loops "
               "dropped, {:.4f} of checked cells faithful",

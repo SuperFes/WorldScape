@@ -32,6 +32,10 @@ struct Relief {
     // Share of sampled cells and levels where the uplifts put the cell on the same side of the
     // level as the simulation does.
     double fidelity = 0.0;
+    // The lowest and highest ground the uplifts make, above the radius: the simulation's
+    // extremes, widened by the contour intervals the sculpting can stray from it.
+    double lowest_m = 0.0;
+    double highest_m = 0.0;
 };
 
 [[nodiscard]] Relief tectonic_relief(const tectonics::Simulation& simulation, double radius_m,

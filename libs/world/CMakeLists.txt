@@ -1,10 +1,13 @@
 ws_add_library(world
     SOURCES
+        src/coats.cpp
         src/generation.cpp
         src/history.cpp
         src/map.cpp
+        src/materials.cpp
         src/relief.cpp
     DEPENDS
+        ws::climate
         ws::core
         ws::dmath
         ws::geodesic
@@ -16,6 +19,7 @@ ws_add_library(world
         ws::terrain_store)
 
 ws_add_tests(world
+    tests/coats_tests.cpp
     tests/generation_tests.cpp
     tests/history_tests.cpp
     tests/map_tests.cpp

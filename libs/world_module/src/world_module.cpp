@@ -16,9 +16,9 @@ namespace ws::world_module {
 
 namespace {
 
-constexpr std::array<std::string_view, 9> known_keys{"file",        "seed",        "radius_m",
-                                                     "headroom_m",  "leaf_size_m", "relief_m",
-                                                     "sea_level_m", "map_width",   "tectonics"};
+constexpr std::array<std::string_view, 11> known_keys{
+    "file",        "seed",         "radius_m",  "headroom_m", "leaf_size_m", "relief_m",
+    "sea_level_m", "soil_depth_m", "map_width", "tectonics",  "climate"};
 
 constexpr std::array<std::string_view, 6> tectonics_keys{"cells",
                                                          "plates",
@@ -26,6 +26,9 @@ constexpr std::array<std::string_view, 6> tectonics_keys{"cells",
                                                          "duration_myr",
                                                          "max_speed_deg_per_myr",
                                                          "rift_interval_myr"};
+
+constexpr std::array<std::string_view, 5> climate_keys{
+    "cells", "axial_tilt_deg", "rotation_period_h", "retrograde", "temperature_offset_c"};
 
 // Reads settings in turn and keeps the first failure, so a section is checked once at the end.
 class Settings {
@@ -138,6 +141,37 @@ Result<tectonics::Settings> read_tectonics(const Config& section) {
     return out;
 }
 
+// The [climate] table; anything left out keeps Earth's.
+Result<climate::Settings> read_climate(const Config& section) {
+    auto table = section.section_or_empty("climate");
+    if (!table) {
+        return std::unexpected{std::move(table.error())};
+    }
+    if (auto known = table->check_keys(climate_keys); !known) {
+        return std::unexpected{std::move(known.error())};
+    }
+    const climate::Settings defaults;
+    Settings read{*table};
+    const auto cells =
+        read.get_or<std::int64_t>("cells", static_cast<std::int64_t>(defaults.cells));
+    climate::Settings out = defaults;
+    out.axial_tilt_deg = read.get_or<double>("axial_tilt_deg", defaults.axial_tilt_deg);
+    out.rotation_period_h = read.get_or<double>("rotation_period_h", defaults.rotation_period_h);
+    out.retrograde = read.get_or<bool>("retrograde", defaults.retrograde);
+    out.temperature_offset_c =
+        read.get_or<double>("temperature_offset_c", defaults.temperature_offset_c);
+    if (auto status = read.status(); !status) {
+        return std::unexpected{std::move(status.error())};
+    }
+    if (cells < 0) {
+        return make_error(
+            ErrorCode::InvalidArgument,
+            std::format("{}: '{}.cells' must not be negative", table->source(), table->prefix()));
+    }
+    out.cells = static_cast<std::uint64_t>(cells);
+    return out;
+}
+
 } // namespace
 
 Result<WorldConfig> read_world_config(const Config& section, const engine::ModulePaths& paths) {
@@ -152,6 +186,7 @@ Result<WorldConfig> read_world_config(const Config& section, const engine::Modul
     const auto leaf = read.get_or<double>("leaf_size_m", 0.25);
     const auto relief = read.get_or<double>("relief_m", 1'000.0);
     const auto sea = read.get_or<double>("sea_level_m", 0.0);
+    const auto soil = read.get_or<double>("soil_depth_m", 2.0);
     const auto map_width = read.get_or<std::int64_t>("map_width", 1024);
     if (auto status = read.status(); !status) {
         return std::unexpected{std::move(status.error())};
@@ -159,6 +194,10 @@ Result<WorldConfig> read_world_config(const Config& section, const engine::Modul
     auto plates = read_tectonics(section);
     if (!plates) {
         return std::unexpected{std::move(plates.error())};
+    }
+    auto climate = read_climate(section);
+    if (!climate) {
+        return std::unexpected{std::move(climate.error())};
     }
     if (seed < 0) {
         return make_error(
@@ -175,20 +214,21 @@ Result<WorldConfig> read_world_config(const Config& section, const engine::Modul
         .file = std::filesystem::path{file},
         .seed = static_cast<std::uint64_t>(seed),
         .extent = {.radius_m = radius, .headroom_m = headroom, .leaf_size_m = leaf},
-        .generation = {.radius_m = radius, .relief_m = relief, .tectonics = *plates},
-        .sea_level_m = sea,
+        .generation = {.radius_m = radius,
+                       .relief_m = relief,
+                       .tectonics = *plates,
+                       .sea_level_m = sea,
+                       .soil_depth_m = soil,
+                       .climate = *climate},
         .map_width = static_cast<std::uint32_t>(map_width),
     };
     if (config.file.is_relative()) {
         config.file = (paths.var / config.file).lexically_normal();
     }
     if (auto valid = world::validate(config.generation); !valid) {
-        return std::unexpected{std::move(valid.error())};
-    }
-    if (!std::isfinite(config.sea_level_m) || std::abs(config.sea_level_m) >= relief * 2.0) {
-        return make_error(ErrorCode::InvalidArgument,
-                          std::format("{}: '{}.sea_level_m' must lie within twice the relief",
-                                      section.source(), section.prefix()));
+        return make_error(
+            ErrorCode::InvalidArgument,
+            std::format("{}: '{}': {}", section.source(), section.prefix(), valid.error().message));
     }
     return config;
 }
@@ -225,7 +265,7 @@ Status WorldModule::start(engine::ModuleContext& context) {
         auto map = world::render_map(*store_, {.width = config->map_width,
                                                .radius_m = config->generation.radius_m,
                                                .relief_m = config->generation.relief_m,
-                                               .sea_level_m = config->sea_level_m});
+                                               .sea_level_m = config->generation.sea_level_m});
         if (!map) {
             return std::unexpected{std::move(map.error())};
         }
@@ -270,7 +310,7 @@ void WorldModule::report(report::Section& section) const {
                                        "{:.1f} m, sea level {} m",
                                        map_->image.width(), map_->image.height(), map_->depth,
                                        map_->chunks, map_->lowest_m, map_->highest_m,
-                                       config_->sea_level_m));
+                                       config_->generation.sea_level_m));
         if (map_->open_columns + map_->buried_columns > 0) {
             section.add("map problems",
                         std::format("{} columns found no ground, {} were buried to the top",
