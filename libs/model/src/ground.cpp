@@ -39,28 +39,65 @@ Box enclosing(std::span<const Vec3> directions, std::span<const std::uint32_t> w
     return box;
 }
 
+// The topmost of the radii hi, hi - spacing, ... down to lo that is solid, narrowed to rounding
+// against the one above it. Stretches of the segment are halved and those the field's bound shows
+// open throughout are passed over, each prepared for its own stretch alone: a whole segment's box
+// spans far more of the sphere than the direction does.
 std::optional<double> march(const Evaluator& field, const Vec3& d, const Interval& radii,
                             double spacing) {
-    const auto solid = [&](double r) { return field(d * r, spacing).distance <= 0.0; };
-    double above = radii.hi;
-    if (solid(above)) {
+    if (field(d * radii.hi, spacing).distance <= 0.0) {
         return std::nullopt;
     }
-    double below = above;
-    do {
-        above = below;
-        below = std::max(above - spacing, radii.lo);
-        if (solid(below)) {
-            for (int i = 0; i < narrowing_steps && above - below > 0.0; ++i) {
-                const double mid = 0.5 * (above + below);
-                if (mid <= below || mid >= above) {
-                    break;
-                }
-                (solid(mid) ? below : above) = mid;
-            }
-            return below;
+    const auto radius = [&](std::int64_t k) {
+        return std::max(radii.hi - (static_cast<double>(k) * spacing), radii.lo);
+    };
+    std::int64_t steps = 0;
+    while (radius(steps) > radii.lo) {
+        ++steps;
+    }
+    struct Stretch {
+        Evaluator field;
+        // Steps from first to last: the samples between their radii and the one above each.
+        std::int64_t first = 0;
+        std::int64_t last = 0;
+    };
+    const auto stretch = [&](const Evaluator& parent, std::int64_t first, std::int64_t last) {
+        return Stretch{
+            .field = parent.within(segment_box(d, {.lo = radius(last), .hi = radius(first - 1)})),
+            .first = first,
+            .last = last};
+    };
+    std::vector<Stretch> pending;
+    if (steps >= 1) {
+        pending.push_back(stretch(field, 1, steps));
+    }
+    while (!pending.empty()) {
+        Stretch s = std::move(pending.back());
+        pending.pop_back();
+        if (s.field.bound(spacing).distance.lo > 0.0) {
+            continue;
         }
-    } while (below > radii.lo);
+        if (s.first < s.last) {
+            const std::int64_t middle = s.first + ((s.last - s.first) / 2);
+            pending.push_back(stretch(s.field, middle + 1, s.last));
+            pending.push_back(stretch(s.field, s.first, middle));
+            continue;
+        }
+        const auto solid = [&](double r) { return s.field(d * r, spacing).distance <= 0.0; };
+        double lo = radius(s.first);
+        if (!solid(lo)) {
+            continue;
+        }
+        double hi = radius(s.first - 1);
+        for (int i = 0; i < narrowing_steps; ++i) {
+            const double mid = 0.5 * (lo + hi);
+            if (mid <= lo || mid >= hi) {
+                break;
+            }
+            (solid(mid) ? lo : hi) = mid;
+        }
+        return lo;
+    }
     return std::nullopt;
 }
 
