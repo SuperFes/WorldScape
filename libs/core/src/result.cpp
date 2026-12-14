@@ -28,6 +28,10 @@ std::string_view to_string(ErrorCode code) noexcept {
         return "dependency cycle";
     case ErrorCode::InitFailed:
         return "init failed";
+    case ErrorCode::Busy:
+        return "busy";
+    case ErrorCode::Corrupt:
+        return "corrupt";
     }
     return "unknown";
 }

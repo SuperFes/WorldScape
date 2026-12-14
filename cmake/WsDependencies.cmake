@@ -52,3 +52,39 @@ else()
             "ZSTD_MULTITHREAD_SUPPORT OFF")
     target_link_libraries(ws_ext_zstd INTERFACE libzstd_static)
 endif()
+
+# SQLite: public domain. Built from the amalgamation with SQLite's recommended options.
+if(WS_USE_SYSTEM_PACKAGES)
+    find_package(SQLite3 3.45 QUIET)
+endif()
+add_library(ws_ext_sqlite3 INTERFACE)
+if(TARGET SQLite3::SQLite3)
+    target_link_libraries(ws_ext_sqlite3 INTERFACE SQLite3::SQLite3)
+elseif(TARGET SQLite::SQLite3)
+    target_link_libraries(ws_ext_sqlite3 INTERFACE SQLite::SQLite3)
+else()
+    CPMAddPackage(
+        NAME sqlite3
+        URL https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip
+        URL_HASH SHA3_256=d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214
+        VERSION 3.55.0
+        DOWNLOAD_ONLY YES)
+    find_package(Threads REQUIRED)
+    add_library(ws_sqlite3_amalgamation STATIC "${sqlite3_SOURCE_DIR}/sqlite3.c")
+    target_include_directories(ws_sqlite3_amalgamation SYSTEM PUBLIC "${sqlite3_SOURCE_DIR}")
+    target_compile_definitions(ws_sqlite3_amalgamation PRIVATE
+        SQLITE_DQS=0
+        SQLITE_DEFAULT_MEMSTATUS=0
+        SQLITE_DEFAULT_WAL_SYNCHRONOUS=1
+        SQLITE_LIKE_DOESNT_MATCH_BLOBS
+        SQLITE_OMIT_DEPRECATED
+        SQLITE_OMIT_LOAD_EXTENSION
+        SQLITE_OMIT_SHARED_CACHE
+        SQLITE_ENABLE_RTREE
+        SQLITE_ENABLE_MATH_FUNCTIONS)
+    target_link_libraries(ws_sqlite3_amalgamation PUBLIC Threads::Threads)
+    if(UNIX)
+        target_link_libraries(ws_sqlite3_amalgamation PUBLIC m)
+    endif()
+    target_link_libraries(ws_ext_sqlite3 INTERFACE ws_sqlite3_amalgamation)
+endif()

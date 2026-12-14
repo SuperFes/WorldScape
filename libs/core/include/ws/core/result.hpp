@@ -21,6 +21,10 @@ enum class ErrorCode : std::uint8_t {
     Unsupported,
     DependencyCycle,
     InitFailed,
+    // Held by someone else for now; the same request may succeed later.
+    Busy,
+    // Stored or received data failed an integrity check.
+    Corrupt,
 };
 
 [[nodiscard]] std::string_view to_string(ErrorCode code) noexcept;
