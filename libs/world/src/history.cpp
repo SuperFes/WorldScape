@@ -86,20 +86,27 @@ Result<Decoded> decode_all(const std::vector<terrain_store::EditRecord>& records
 
 } // namespace
 
-Result<std::uint64_t> record(terrain_store::TerrainStore& store, const model::Operation& op,
-                             std::uint64_t author) {
+Result<terrain_store::EditRequest> edit_for(const spatial::OctreeFrame& frame,
+                                            const model::Operation& op, std::uint64_t author) {
     auto encoded = model::encode(op);
     if (!encoded) {
         return std::unexpected{std::move(encoded.error())};
     }
-    const spatial::WorldBox bounds =
-        non_empty(to_world(store.planet().frame, model::influence(op)));
-    return store.append_edit(terrain_store::EditRequest{
+    return terrain_store::EditRequest{
         .author = author,
         .kind = static_cast<std::uint16_t>(encoded->kind),
-        .bounds = bounds,
+        .bounds = non_empty(to_world(frame, model::influence(op))),
         .payload = std::move(encoded->payload),
-    });
+    };
+}
+
+Result<std::uint64_t> record(terrain_store::TerrainStore& store, const model::Operation& op,
+                             std::uint64_t author) {
+    auto edit = edit_for(store.planet().frame, op, author);
+    if (!edit) {
+        return std::unexpected{std::move(edit.error())};
+    }
+    return store.append_edit(*edit);
 }
 
 // Widens the search until the operations kept for the chunk cannot reach past it: anything

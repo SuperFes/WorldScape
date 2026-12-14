@@ -15,6 +15,10 @@ namespace ws::world {
 // the store's edit log: generation and editing both append to it, and chunks are its evaluated
 // result, kept in the store and sampled again when an operation that reaches them is added.
 
+// The edit that records `op`, by `author`: its encoding, bounded by everything it can change.
+[[nodiscard]] Result<terrain_store::EditRequest>
+edit_for(const spatial::OctreeFrame& frame, const model::Operation& op, std::uint64_t author);
+
 // Appends `op`, by `author`, to the planet's history; returns its sequence.
 [[nodiscard]] Result<std::uint64_t> record(terrain_store::TerrainStore& store,
                                            const model::Operation& op, std::uint64_t author);
