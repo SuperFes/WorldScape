@@ -74,9 +74,9 @@ double arc_distance(const Vec3& p, const Vec3& a, const Vec3& b) {
 
 // Douglas-Peucker over the span from `first` to `last`, with an explicit stack so long contours
 // cannot exhaust the call stack.
-void simplify_span(const Contour& c, std::size_t first, std::size_t last, double tolerance,
-                   std::vector<bool>& keep) {
-    const std::size_t n = c.size();
+template <typename PointAt>
+void simplify_span(const PointAt& at, std::size_t n, std::size_t first, std::size_t last,
+                   double tolerance, std::vector<bool>& keep) {
     std::vector<std::pair<std::size_t, std::size_t>> pending{{first, last}};
     while (!pending.empty()) {
         const auto [from, to] = pending.back();
@@ -85,8 +85,7 @@ void simplify_span(const Contour& c, std::size_t first, std::size_t last, double
         std::size_t worst = from;
         double worst_distance = -1.0;
         for (std::size_t i = from + 1; i < to; ++i) {
-            const double d =
-                arc_distance(c[i % n].direction, c[from % n].direction, c[to % n].direction);
+            const double d = arc_distance(at(i % n), at(from % n), at(to % n));
             if (d > worst_distance) {
                 worst = i;
                 worst_distance = d;
@@ -223,8 +222,9 @@ std::vector<std::size_t> simplify(const Contour& contour, double tolerance) {
     std::vector<bool> keep(n, false);
     keep[0] = true;
     keep[far] = true;
-    simplify_span(contour, 0, far, tolerance, keep);
-    simplify_span(contour, far, n, tolerance, keep);
+    const auto at = [&](std::size_t i) -> const Vec3& { return contour[i].direction; };
+    simplify_span(at, n, 0, far, tolerance, keep);
+    simplify_span(at, n, far, n, tolerance, keep);
     for (std::size_t i = 0; i < n; ++i) {
         if (keep[i]) {
             kept.push_back(i);
@@ -244,6 +244,28 @@ std::vector<std::size_t> simplify(const Contour& contour, double tolerance) {
         }
         kept.push_back(widest);
         std::ranges::sort(kept);
+    }
+    return kept;
+}
+
+std::vector<std::size_t> simplify_path(std::span<const Vec3> points, double tolerance) {
+    const std::size_t n = points.size();
+    std::vector<std::size_t> kept;
+    if (n <= 2) {
+        for (std::size_t i = 0; i < n; ++i) {
+            kept.push_back(i);
+        }
+        return kept;
+    }
+    std::vector<bool> keep(n, false);
+    keep[0] = true;
+    keep[n - 1] = true;
+    simplify_span([&](std::size_t i) -> const Vec3& { return points[i]; }, n, 0, n - 1, tolerance,
+                  keep);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (keep[i]) {
+            kept.push_back(i);
+        }
     }
     return kept;
 }

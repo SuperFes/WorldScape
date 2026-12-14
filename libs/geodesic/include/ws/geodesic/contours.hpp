@@ -33,4 +33,9 @@ using Contour = std::vector<ContourPoint>;
 // order. Contours of three points or fewer are kept whole.
 [[nodiscard]] std::vector<std::size_t> simplify(const Contour& contour, double tolerance);
 
+// The points of an open path to keep, its two ends among them, so none left out is farther than
+// `tolerance` radians from the arc between the kept points either side of it.
+[[nodiscard]] std::vector<std::size_t> simplify_path(std::span<const dmath::Vec3> points,
+                                                     double tolerance);
+
 } // namespace ws::geodesic
