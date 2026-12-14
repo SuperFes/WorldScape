@@ -37,16 +37,21 @@ constexpr double inland_response = 0.45;
 constexpr double continental_km = 1'000.0;
 
 // Moisture the wind carries in off the sea fades over this much land, and with every kilometre
-// the air climbs over it.
-constexpr double moisture_land_km = 1'800.0;
+// the air climbs over it. Air carried over high ground sinks back only slowly, so it climbs
+// again only where the ground rises above where it already is: hills in the lee of a range
+// cost it nothing more.
+constexpr double moisture_land_km = 2'000.0;
 constexpr double moisture_climb_km = 2.0;
+constexpr double sink_km_per_km = 0.003;
 constexpr double farthest_trace_km = 4'000.0;
 
-constexpr double wettest_mm = 2'000.0;
+// Rain where air rises at the equator; sinking air gets a quarter of that.
+constexpr double wettest_mm = 2'400.0;
 constexpr double warm_rain_c = 27.0;
-// Warm air holds more water: roughly 4.5% more rain per degree.
-constexpr double rain_per_degree = 0.045;
-constexpr double driest_share = 0.15;
+// Warmer air holds and drops more water.
+constexpr double rain_per_degree = 0.03;
+constexpr double warmest_rain = 1.5;
+constexpr double driest_share = 0.25;
 // Rising ground wrings out more rain: slope in km per km at which it doubles, and the most.
 constexpr double doubling_slope = 0.005;
 constexpr double most_uplift = 2.0;
@@ -84,8 +89,8 @@ Air trace_upwind(const geodesic::Grid& grid, const Settings& settings) {
     return air;
 }
 
-// Moisture left in the air reaching each cell, the land it crossed to get there, and how much it
-// climbed on the last step: iterated along the wind as far as it matters.
+// Moisture left in the air reaching each cell, the land it crossed to get there, and how far it
+// climbed on the last step: carried along the wind as far as it matters.
 struct Transport {
     std::vector<double> moisture;
     std::vector<double> land_km;
@@ -101,31 +106,40 @@ Transport transport(const Air& air, std::span<const double> height_km) {
     Transport t{.moisture = std::vector<double>(n),
                 .land_km = std::vector<double>(n),
                 .climb_km = std::vector<double>(n)};
+    // How high the air over each cell is.
+    std::vector<double> aloft = ground;
     const double far_moisture = dmath::exp(-farthest_trace_km / moisture_land_km);
     const double fade = dmath::exp(-air.step_km / moisture_land_km);
+    const double sink = sink_km_per_km * air.step_km;
     for (std::size_t c = 0; c < n; ++c) {
         const bool sea = height_km[c] < 0.0;
         t.moisture[c] = sea ? 1.0 : far_moisture;
         t.land_km[c] = sea ? 0.0 : farthest_trace_km;
-        t.climb_km[c] = std::max(ground[c] - interpolate(air.upwind[c], ground), 0.0);
     }
     const auto steps = static_cast<int>(dmath::floor(farthest_trace_km / air.step_km)) + 1;
     std::vector<double> next_moisture(n);
     std::vector<double> next_land(n);
+    std::vector<double> next_aloft(n);
     for (int s = 0; s < steps; ++s) {
         for (std::size_t c = 0; c < n; ++c) {
             if (height_km[c] < 0.0) {
                 next_moisture[c] = 1.0;
                 next_land[c] = 0.0;
+                next_aloft[c] = 0.0;
+                t.climb_km[c] = 0.0;
                 continue;
             }
             const geodesic::Location& up = air.upwind[c];
+            const double arriving = std::max(interpolate(up, aloft) - sink, 0.0);
+            t.climb_km[c] = std::max(ground[c] - arriving, 0.0);
+            next_aloft[c] = std::max(ground[c], arriving);
             next_moisture[c] =
                 interpolate(up, t.moisture) * fade * dmath::exp(-t.climb_km[c] / moisture_climb_km);
             next_land[c] = std::min(interpolate(up, t.land_km) + air.step_km, farthest_trace_km);
         }
         std::swap(t.moisture, next_moisture);
         std::swap(t.land_km, next_land);
+        std::swap(aloft, next_aloft);
     }
     return t;
 }
@@ -209,7 +223,8 @@ std::vector<Climate> simulate(const geodesic::Grid& grid, std::span<const double
             const double shifted = latitude - (0.5 * declination.at(m) * degrees);
             const double rising =
                 0.5 + (0.5 * dmath::cos(2.0 * std::numbers::pi * shifted / rain_period));
-            const double warmth = std::min(dmath::exp(rain_per_degree * (tm - warm_rain_c)), 2.0);
+            const double warmth =
+                std::min(dmath::exp(rain_per_degree * (tm - warm_rain_c)), warmest_rain);
             rain += wettest_mm * (driest_share + ((1.0 - driest_share) * rising)) * warmth / months;
         }
         const double slope = t.climb_km[c] / air.step_km;

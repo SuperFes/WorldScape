@@ -170,6 +170,27 @@ TEST_CASE("mountains cast a rain shadow downwind", "[climate]") {
     CHECK(open > 1.3 * leeward);
 }
 
+TEST_CASE("air crossing hills climbs only once", "[climate]") {
+    // The same continent, either a plateau or ridged every few degrees up to the same height.
+    const auto continent = [](bool ridged) {
+        return [ridged](const Vec3& p) {
+            const double lat = latitude(p);
+            const double lon = longitude(p);
+            if (lat < 30.0 || lat > 60.0 || lon < 0.0 || lon > 80.0) {
+                return -3.0;
+            }
+            const bool crest = static_cast<int>(lon / 4.0) % 2 == 0;
+            return ridged && !crest ? 0.2 : 1.0;
+        };
+    };
+    const auto rain = [](const Climate& c) { return c.precipitation_mm; };
+    const auto interior = [](const Vec3& p) { return band(p, 50.0, 78.0); };
+    const auto plateau = simulate(grid(), heights(grid(), continent(false)), Settings{});
+    const auto ridged = simulate(grid(), heights(grid(), continent(true)), Settings{});
+    CHECK(mean_over(grid(), ridged, interior, rain) >
+          0.7 * mean_over(grid(), plateau, interior, rain));
+}
+
 TEST_CASE("inland is drier and has harsher seasons than the coast", "[climate]") {
     const auto climate = simulate(grid(), heights(grid(), westerly_continent(false)), Settings{});
     const auto rain = [](const Climate& c) { return c.precipitation_mm; };
@@ -208,5 +229,5 @@ TEST_CASE("climate is deterministic", "[climate][determinism]") {
         }
     }
     INFO("hash " << h);
-    CHECK(h == 0x34a0d11ad656ccddULL);
+    CHECK(h == 0xb27867e57d0d1f5bULL);
 }
