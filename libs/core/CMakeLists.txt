@@ -2,6 +2,7 @@ ws_add_library(core
     SOURCES
         src/args.cpp
         src/assert.cpp
+        src/bytes.cpp
         src/config.cpp
         src/crash.cpp
         src/log.cpp
@@ -15,6 +16,7 @@ ws_add_library(core
 
 ws_add_tests(core
     tests/assert_tests.cpp
+    tests/bytes_tests.cpp
     tests/checked_tests.cpp
     tests/config_tests.cpp
     tests/crash_tests.cpp
