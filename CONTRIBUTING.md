@@ -29,6 +29,10 @@ Libraries live in `libs/<name>/` with `include/ws/<name>/`, `src/` and `tests/`,
 `ws_add_library()` and `ws_add_tests()`. Executables in `apps/` keep their logic in a tested library
 and have a thin `main.cpp`.
 
+Third-party C libraries are reached only through their wrapper library (`libs/zstd`, `libs/sqlite`),
+which links the `ws_ext_*` target privately and exposes safe types. Pinned versions live in
+`cmake/WsDependencies.cmake`; `WS_USE_SYSTEM_PACKAGES=ON` uses installed copies instead.
+
 ## Code rules
 
 - **C++23, memory-safe subset.** No owning raw pointers, `new`/`delete`, pointer arithmetic, C arrays
@@ -46,8 +50,12 @@ and have a thin `main.cpp`.
 - **Determinism.** `-ffp-contract=off` everywhere; generation must give identical bits on every
   platform and compiler.
 - **Tests for everything**, landed in small steps that each build and pass. Take an expected value
-  out of an optional with `ws::testing::unwrap`, not `*` after `REQUIRE`: clang-tidy cannot see
-  through `REQUIRE`.
+  out of an optional or a `Result` with `ws::testing::unwrap`, not `*` after `REQUIRE`: clang-tidy
+  cannot see through `REQUIRE`. Including it also makes a failed check on a `Result` print the
+  error. Tests that need files use `ws::testing::TempDir`.
+- **Untrusted bytes are decoded defensively.** Anything read from disk or the network is
+  length-checked through `ws::ByteReader`, checksummed, and rejected as `Corrupt`, `Unsupported` or
+  `Parse` rather than asserted on.
 - **Spatial values are integers.** Positions are `ws::spatial::WorldPos` (2^-16 m units); octree
   cells are `CellKey`s interpreted through their `OctreeFrame`. Floats appear only relative to a
   nearby origin.
