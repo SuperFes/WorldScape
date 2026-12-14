@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ws::terrain_store {
@@ -107,6 +108,13 @@ public:
     // 0 when the log is empty.
     [[nodiscard]] Result<std::uint64_t> latest_edit_sequence();
 
+    // Planet-scale inputs to generation, such as planet fields, under names of 1 to 64 characters
+    // of [a-z0-9._-]; a put replaces what the name held. The store keeps the bytes as they are:
+    // what they mean and how damage is caught belong to the format written into them.
+    [[nodiscard]] Status put_planet_data(std::string_view name, std::span<const std::byte> data);
+    [[nodiscard]] Result<std::optional<std::vector<std::byte>>>
+    get_planet_data(std::string_view name);
+
     [[nodiscard]] Result<StoreStats> stats();
     // One line for logs and reports.
     [[nodiscard]] std::string describe();
@@ -119,6 +127,6 @@ private:
 };
 
 // Bumped by each schema migration; a store at a higher version is refused.
-inline constexpr std::int64_t schema_version = 2;
+inline constexpr std::int64_t schema_version = 3;
 
 } // namespace ws::terrain_store

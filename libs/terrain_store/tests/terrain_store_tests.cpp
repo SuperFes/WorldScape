@@ -11,6 +11,9 @@
 #include <cstdint>
 #include <format>
 #include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -396,4 +399,49 @@ TEST_CASE("terrain store migrates a schema v1 file", "[terrain_store][migration]
     CHECK(store.planet().seed == 7);
     CHECK(store.planet().frame == first_planet().frame);
     CHECK(unwrap(store.append_edit(edit_in(box_m(store, 1, 1, 1, 2, 2, 2)))) == 1);
+    const std::vector<std::byte> blob{std::byte{1}, std::byte{2}};
+    REQUIRE(store.put_planet_data("fields", blob));
+    CHECK(unwrap(store.get_planet_data("fields")) == blob);
+}
+
+TEST_CASE("planet data is kept by name", "[terrain_store]") {
+    auto store = unwrap(TerrainStore::create_in_memory(first_planet()));
+    const std::vector<std::byte> first(1000, std::byte{7});
+    const std::vector<std::byte> second{std::byte{1}, std::byte{2}, std::byte{3}};
+    CHECK(unwrap(store.get_planet_data("planet.fields")) == std::nullopt);
+    REQUIRE(store.put_planet_data("planet.fields", first));
+    REQUIRE(store.put_planet_data("climate", second));
+    CHECK(unwrap(store.get_planet_data("planet.fields")) == first);
+    CHECK(unwrap(store.get_planet_data("climate")) == second);
+    REQUIRE(store.put_planet_data("planet.fields", second));
+    CHECK(unwrap(store.get_planet_data("planet.fields")) == second);
+    REQUIRE(store.put_planet_data("empty", {}));
+    CHECK(unwrap(store.get_planet_data("empty")) == std::vector<std::byte>{});
+}
+
+TEST_CASE("planet data names are restricted", "[terrain_store]") {
+    auto store = unwrap(TerrainStore::create_in_memory(first_planet()));
+    const std::vector<std::byte> blob{std::byte{1}};
+    const std::string too_long(65, 'a');
+    for (const std::string_view name :
+         {std::string_view{}, std::string_view{"Fields"}, std::string_view{"a b"},
+          std::string_view{"x;DROP"}, std::string_view{too_long}}) {
+        INFO("name '" << name << "'");
+        CHECK(store.put_planet_data(name, blob).error().code == ws::ErrorCode::InvalidArgument);
+        CHECK(store.get_planet_data(name).error().code == ws::ErrorCode::InvalidArgument);
+    }
+    CHECK(store.put_planet_data(std::string(64, 'a'), blob));
+    CHECK(store.put_planet_data("tectonics.v1-final_0", blob));
+}
+
+TEST_CASE("planet data survives reopening", "[terrain_store]") {
+    const ws::testing::TempDir dir{"terrain_store_planet_data"};
+    const auto file = dir.path() / "planet.wsterrain";
+    const std::vector<std::byte> blob(70'000, std::byte{0x5A});
+    {
+        auto store = unwrap(TerrainStore::create(file, first_planet()));
+        REQUIRE(store.put_planet_data("planet.fields", blob));
+    }
+    auto store = unwrap(TerrainStore::open(file));
+    CHECK(unwrap(store.get_planet_data("planet.fields")) == blob);
 }

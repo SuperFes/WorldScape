@@ -5,6 +5,7 @@
 #include <ws/sqlite/sqlite.hpp>
 #include <ws/terrain/chunk_codec.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <chrono>
@@ -28,7 +29,7 @@ log::ChannelId channel() {
 constexpr std::int64_t application_id = 0x57535452;
 
 // Entry i takes the schema from version i to version i + 1.
-constexpr std::array<std::string_view, 2> migrations{
+constexpr std::array<std::string_view, 3> migrations{
     R"sql(
 CREATE TABLE planet (
     id            INTEGER PRIMARY KEY CHECK (id = 1),
@@ -75,6 +76,13 @@ CREATE TABLE edit_cells (
     PRIMARY KEY (cell, sequence)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX edit_cells_by_sequence ON edit_cells (sequence);
+)sql",
+    R"sql(
+-- Planet-scale inputs to generation, such as planet fields. Rowid table: blobs run to megabytes.
+CREATE TABLE planet_data (
+    name TEXT NOT NULL UNIQUE CHECK (length(name) BETWEEN 1 AND 64),
+    data BLOB NOT NULL
+) STRICT;
 )sql",
 };
 static_assert(migrations.size() == schema_version);
@@ -136,6 +144,20 @@ private:
     sqlite::Statement& statement_;
 };
 
+// 1 to 64 characters of [a-z0-9._-], so names stay readable in tools and safe in messages.
+Status check_data_name(std::string_view name) {
+    const bool allowed =
+        !name.empty() && name.size() <= 64 && std::ranges::all_of(name, [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+                   c == '-';
+        });
+    if (!allowed) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "planet data names are 1 to 64 characters of [a-z0-9._-]");
+    }
+    return {};
+}
+
 struct Statements {
     sqlite::Statement put;
     sqlite::Statement get;
@@ -145,6 +167,8 @@ struct Statements {
     sqlite::Statement insert_edit_cell;
     sqlite::Statement get_edit;
     sqlite::Statement edits_in_cells;
+    sqlite::Statement put_data;
+    sqlite::Statement get_data;
 
     static Result<Statements> prepare(sqlite::Database& db) {
         auto put = db.prepare(
@@ -163,8 +187,11 @@ struct Statements {
                                    "max_y, max_z, payload FROM edits WHERE sequence = ?1");
         auto edits_in_cells = db.prepare(
             "SELECT sequence FROM edit_cells WHERE cell BETWEEN ?1 AND ?2 AND sequence > ?3");
+        auto put_data = db.prepare("INSERT INTO planet_data (name, data) VALUES (?1, ?2) "
+                                   "ON CONFLICT (name) DO UPDATE SET data = excluded.data");
+        auto get_data = db.prepare("SELECT data FROM planet_data WHERE name = ?1");
         for (const auto* each : {&put, &get, &erase, &within, &insert_edit, &insert_edit_cell,
-                                 &get_edit, &edits_in_cells}) {
+                                 &get_edit, &edits_in_cells, &put_data, &get_data}) {
             if (!*each) {
                 return std::unexpected{each->error()};
             }
@@ -176,7 +203,9 @@ struct Statements {
                           .insert_edit = std::move(*insert_edit),
                           .insert_edit_cell = std::move(*insert_edit_cell),
                           .get_edit = std::move(*get_edit),
-                          .edits_in_cells = std::move(*edits_in_cells)};
+                          .edits_in_cells = std::move(*edits_in_cells),
+                          .put_data = std::move(*put_data),
+                          .get_data = std::move(*get_data)};
     }
 };
 
@@ -808,6 +837,48 @@ Result<std::uint64_t> TerrainStore::latest_edit_sequence() {
         return make_error(ErrorCode::Corrupt, "negative edit sequence");
     }
     return static_cast<std::uint64_t>(*latest);
+}
+
+Status TerrainStore::put_planet_data(std::string_view name, std::span<const std::byte> data) {
+    if (auto valid = check_data_name(name); !valid) {
+        return valid;
+    }
+    const std::scoped_lock lock{impl_->mutex};
+    const Using put{impl_->statements.put_data};
+    if (auto bound = put->bind_text(1, name); !bound) {
+        return bound;
+    }
+    if (auto bound = put->bind_blob(2, data); !bound) {
+        return bound;
+    }
+    if (auto ran = put->run(); !ran) {
+        return ran;
+    }
+    log::debug(channel(), "planet data '{}' stored, {} bytes", name, data.size());
+    return {};
+}
+
+Result<std::optional<std::vector<std::byte>>> TerrainStore::get_planet_data(std::string_view name) {
+    if (auto valid = check_data_name(name); !valid) {
+        return std::unexpected{std::move(valid.error())};
+    }
+    const std::scoped_lock lock{impl_->mutex};
+    const Using get{impl_->statements.get_data};
+    if (auto bound = get->bind_text(1, name); !bound) {
+        return std::unexpected{std::move(bound.error())};
+    }
+    auto row = get->step();
+    if (!row) {
+        return std::unexpected{std::move(row.error())};
+    }
+    if (!*row) {
+        return std::nullopt;
+    }
+    auto data = get->column_blob(0);
+    if (!data) {
+        return std::unexpected{std::move(data.error())};
+    }
+    return std::optional{std::move(*data)};
 }
 
 Result<StoreStats> TerrainStore::stats() {
