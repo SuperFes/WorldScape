@@ -22,18 +22,21 @@ bool positive(double v) noexcept {
     return std::isfinite(v) && v > 0.0;
 }
 
-// The shell the uplift acts in, cut to the cap around its loop widened by the widest easing: on
-// each axis, the farthest any direction in the cap reaches, at whichever end of the shell is
-// farther along it.
-Box uplift_influence(const Uplift& o) {
-    const SurfaceLoop& loop = *o.loop;
-    const double cap = loop.cap_angle() + (loop.max_width() / o.reference_radius);
-    if (loop.cap_angle() >= std::numbers::pi || cap >= std::numbers::pi) {
-        return Box::everywhere();
+// The shell from `inner` to `outer` about the centre, cut to the cap around the loop widened by
+// its widest vertex: on each axis, the farthest any direction in the cap reaches, at whichever end
+// of the shell is farther along it.
+Box shell_influence(const SurfaceLoop* loop, double reference_radius, double inner, double outer) {
+    const Box whole{.min = {.x = -outer, .y = -outer, .z = -outer},
+                    .max = {.x = outer, .y = outer, .z = outer}};
+    if (loop == nullptr) {
+        return whole;
     }
-    const double inner = std::max(o.reference_radius - (2.0 * o.band), 0.0);
-    const double outer = o.reference_radius + (2.0 * o.band);
-    const Vec3& c = loop.cap_centre();
+    const double cap = loop->cap_angle() + (loop->max_width() / reference_radius);
+    if (loop->cap_angle() >= std::numbers::pi || cap >= std::numbers::pi) {
+        return whole;
+    }
+    inner = std::max(inner, 0.0);
+    const Vec3& c = loop->cap_centre();
     const auto axis = [&](double toward) {
         const double angle = dmath::acos(std::clamp(toward, -1.0, 1.0));
         const double most = dmath::cos(std::max(angle - cap, 0.0));
@@ -50,32 +53,36 @@ Box uplift_influence(const Uplift& o) {
 } // namespace
 
 bool is_valid(const Operation& op) {
-    return std::visit(Overloaded{
-                          [](const ShapeOp& o) {
-                              const bool known = o.combine == Combine::Add ||
-                                                 o.combine == Combine::Subtract ||
-                                                 o.combine == Combine::Intersect;
-                              const bool solid =
-                                  o.combine != Combine::Add || o.material != terrain::material_none;
-                              return known && solid && is_valid(o.shape) && non_negative(o.blend);
-                          },
-                          [](const Displace& o) {
-                              const bool known =
-                                  (o.anchor == Anchor::Surface || o.anchor == Anchor::Volume) &&
-                                  (o.pattern == Pattern::Rolling || o.pattern == Pattern::Ridged);
-                              return known && non_negative(o.amplitude) && positive(o.wavelength) &&
-                                     o.octaves >= 1 && o.octaves <= 32 && positive(o.gain) &&
-                                     o.gain <= 1.0 && positive(o.reference_radius);
-                          },
-                          [](const Paint& o) {
-                              return is_valid(o.shape) && o.material != terrain::material_none;
-                          },
-                          [](const Uplift& o) {
-                              return o.loop != nullptr && std::isfinite(o.height) &&
-                                     positive(o.reference_radius) && positive(o.band);
-                          },
-                      },
-                      op);
+    return std::visit(
+        Overloaded{
+            [](const ShapeOp& o) {
+                const bool known = o.combine == Combine::Add || o.combine == Combine::Subtract ||
+                                   o.combine == Combine::Intersect;
+                const bool solid =
+                    o.combine != Combine::Add || o.material != terrain::material_none;
+                return known && solid && is_valid(o.shape) && non_negative(o.blend);
+            },
+            [](const Displace& o) {
+                const bool known = (o.anchor == Anchor::Surface || o.anchor == Anchor::Volume) &&
+                                   (o.pattern == Pattern::Rolling || o.pattern == Pattern::Ridged);
+                return known && non_negative(o.amplitude) && positive(o.wavelength) &&
+                       o.octaves >= 1 && o.octaves <= 32 && positive(o.gain) && o.gain <= 1.0 &&
+                       positive(o.reference_radius);
+            },
+            [](const Paint& o) {
+                return is_valid(o.shape) && o.material != terrain::material_none;
+            },
+            [](const Uplift& o) {
+                return o.loop != nullptr && std::isfinite(o.height) &&
+                       positive(o.reference_radius) && positive(o.band);
+            },
+            [](const SurfacePaint& o) {
+                return o.material != terrain::material_none && non_negative(o.depth) &&
+                       positive(o.reference_radius) && positive(o.band) && positive(o.wavelength) &&
+                       o.octaves >= 1 && o.octaves <= 32;
+            },
+        },
+        op);
 }
 
 Box influence(const Operation& op) {
@@ -89,7 +96,16 @@ Box influence(const Operation& op) {
                           },
                           [](const Displace&) { return Box::everywhere(); },
                           [](const Paint& o) { return bounds(o.shape); },
-                          [](const Uplift& o) { return uplift_influence(o); },
+                          [](const Uplift& o) {
+                              return shell_influence(o.loop.get(), o.reference_radius,
+                                                     o.reference_radius - (2.0 * o.band),
+                                                     o.reference_radius + (2.0 * o.band));
+                          },
+                          [](const SurfacePaint& o) {
+                              return shell_influence(o.loop.get(), o.reference_radius,
+                                                     o.reference_radius - o.band,
+                                                     o.reference_radius + o.band);
+                          },
                       },
                       op);
 }
@@ -101,6 +117,7 @@ double reach(const Operation& op) {
                           [](const Displace& o) { return o.amplitude; },
                           [](const Paint&) { return 0.0; },
                           [](const Uplift& o) { return std::abs(o.height); },
+                          [](const SurfacePaint&) { return 0.0; },
                       },
                       op);
 }

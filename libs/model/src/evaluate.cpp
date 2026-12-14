@@ -97,6 +97,44 @@ Interval band_weights(const Uplift& o, const Box& box) noexcept {
     return {.lo = band_weight_at(o, std::max(below, above)), .hi = band_weight_at(o, nearest)};
 }
 
+// Whether the paint's band holds any of the box.
+bool in_band(const SurfacePaint& o, const Box& box) noexcept {
+    const Interval r = radial_range(box);
+    return r.hi >= o.reference_radius - o.band && r.lo <= o.reference_radius + o.band;
+}
+
+// Whether the operation can act anywhere in the box, judged by its radial band alone.
+bool reaches_box(const Operation& op, const Box& box) noexcept {
+    if (const auto* u = std::get_if<Uplift>(&op)) {
+        return band_weights(*u, box).hi > 0.0;
+    }
+    if (const auto* p = std::get_if<SurfacePaint>(&op)) {
+        return in_band(*p, box);
+    }
+    return true;
+}
+
+// A loop an operation acts across, and how far from it, as a share of each vertex's width, the
+// operation still varies: uplifts ease across half the width either side, paints fray out to the
+// whole width beyond.
+struct LoopView {
+    const SurfaceLoop* loop = nullptr;
+    double reference_radius = 1.0;
+    double zone = 1.0;
+};
+
+std::optional<LoopView> loop_view(const Operation& op) noexcept {
+    if (const auto* u = std::get_if<Uplift>(&op)) {
+        return LoopView{
+            .loop = u->loop.get(), .reference_radius = u->reference_radius, .zone = 0.5};
+    }
+    if (const auto* p = std::get_if<SurfacePaint>(&op); p != nullptr && p->loop != nullptr) {
+        return LoopView{
+            .loop = p->loop.get(), .reference_radius = p->reference_radius, .zone = 1.0};
+    }
+    return std::nullopt;
+}
+
 // Angular radius of the cone from the planet's centre holding the box, pi when it holds the
 // centre, with a margin for rounding.
 double cone_angle(const Box& box, const Vec3& centre) noexcept {
@@ -115,9 +153,9 @@ struct Preparation {
     std::vector<std::uint32_t> edges;
 };
 
-// How the uplift acts over the region, looking only at `among` when given: edges which include,
-// for every point of the region, the one nearest it.
-Preparation prepare(const Uplift& o, const Box& region,
+// How an operation acts across its loop over the region, looking only at `among` when given:
+// edges which include, for every point of the region, the one nearest it.
+Preparation prepare(const LoopView& o, const Box& region,
                     std::optional<std::span<const std::uint32_t>> among) {
     const SurfaceLoop& loop = *o.loop;
     const auto each_edge = [&](auto&& visit) {
@@ -151,11 +189,10 @@ Preparation prepare(const Uplift& o, const Box& region,
             return;
         }
         out.edges.push_back(e);
-        // The easing spans half the width either side of the loop; points of the cone come no
-        // closer to this edge than angle - cone.
+        // Points of the cone come no closer to this edge than angle - cone.
         const double width = std::max(vertices[e].width, vertices[(e + 1) % vertices.size()].width);
-        const double half = 0.5 * width / o.reference_radius;
-        easing = easing || angle - cone <= (half * (1.0 + 1e-9)) + 1e-12;
+        const double zone = o.zone * width / o.reference_radius;
+        easing = easing || angle - cone <= (zone * (1.0 + 1e-9)) + 1e-12;
     });
     if (!easing) {
         out.kind = from_axis.signed_angle < 0.0 ? Prepared::Inside : Prepared::Outside;
@@ -165,7 +202,7 @@ Preparation prepare(const Uplift& o, const Box& region,
 }
 
 // `r` is the length of p.
-double uplift_height(const Uplift& o, const Evaluator::UpliftRegion& region, const Vec3& p,
+double uplift_height(const Uplift& o, const Evaluator::LoopRegion& region, const Vec3& p,
                      double r) {
     const double weight = band_weight(o, r);
     if (weight == 0.0) {
@@ -181,6 +218,37 @@ double uplift_height(const Uplift& o, const Evaluator::UpliftRegion& region, con
     return o.height * ease * weight;
 }
 
+// How far past its loop the paint reaches at p, as a share of the width there: fractal noise
+// from 0 to 1, keeping only octaves the spacing can show.
+double fringe(const SurfacePaint& o, const Vec3& direction, double spacing) noexcept {
+    const Vec3 q = direction * o.reference_radius;
+    const noise::Fractal fractal{
+        .octaves = o.octaves, .frequency = 1.0 / o.wavelength, .lacunarity = 2.0, .gain = 0.5};
+    const double cutoff = spacing > 0.0 ? 0.5 / spacing : noise::no_cutoff;
+    const double n =
+        noise::fbm(o.seed, fractal, q.x, q.y, q.z, cutoff) / noise::amplitude_bound(fractal);
+    return std::clamp(0.5 + (0.5 * n), 0.0, 1.0);
+}
+
+// Deepest the paint reaches below the surface at this spacing.
+double paint_floor(const SurfacePaint& o, double spacing) noexcept {
+    return -std::max(o.depth, spacing);
+}
+
+bool paints(const SurfacePaint& o, const Evaluator::LoopRegion& region, const Vec3& p, double r,
+            double field, double spacing) {
+    if (std::abs(r - o.reference_radius) > o.band || field < paint_floor(o, spacing)) {
+        return false;
+    }
+    if (region.settled) {
+        return true;
+    }
+    const Vec3 direction = dmath::normalized(p);
+    const SurfaceLoop::Nearest n = o.loop->nearest(direction, region.edges);
+    const double beyond = n.signed_angle * o.reference_radius;
+    return beyond <= 0.0 || beyond < n.width * fringe(o, direction, spacing);
+}
+
 } // namespace
 
 FieldSample evaluate(std::span<const Operation> ops, const Vec3& p, double spacing) {
@@ -192,19 +260,20 @@ Evaluator::Evaluator(std::span<const Operation> ops, const Box& region)
     active_.reserve(ops_->size());
     for (std::size_t i = 0; i < ops_->size(); ++i) {
         const auto index = static_cast<std::uint32_t>(i);
-        const auto* uplift = std::get_if<Uplift>(&(*ops_)[i]);
-        if (uplift == nullptr) {
-            active_.push_back({.op = index, .uplift = {}});
+        const Operation& op = (*ops_)[i];
+        if (!reaches_box(op, region)) {
             continue;
         }
-        if (band_weights(*uplift, region).hi == 0.0) {
+        const auto view = loop_view(op);
+        if (!view) {
+            active_.push_back({.op = index, .loop = {.settled = true, .edges = {}}});
             continue;
         }
-        Preparation p = prepare(*uplift, region, std::nullopt);
+        Preparation p = prepare(*view, region, std::nullopt);
         if (p.kind != Prepared::Outside) {
             active_.push_back(
                 {.op = index,
-                 .uplift = {.settled = p.kind == Prepared::Inside, .edges = std::move(p.edges)}});
+                 .loop = {.settled = p.kind == Prepared::Inside, .edges = std::move(p.edges)}});
         }
     }
 }
@@ -216,19 +285,20 @@ Evaluator Evaluator::within(const Box& part) const {
     Evaluator out{ops_, part};
     out.active_.reserve(active_.size());
     for (const Active& a : active_) {
-        const auto* uplift = std::get_if<Uplift>(&(*ops_)[a.op]);
-        if (uplift == nullptr || a.uplift.settled) {
+        const Operation& op = (*ops_)[a.op];
+        if (!reaches_box(op, part)) {
+            continue;
+        }
+        const auto view = loop_view(op);
+        if (!view || a.loop.settled) {
             out.active_.push_back(a);
             continue;
         }
-        if (band_weights(*uplift, part).hi == 0.0) {
-            continue;
-        }
-        Preparation p = prepare(*uplift, part, std::span{a.uplift.edges});
+        Preparation p = prepare(*view, part, std::span{a.loop.edges});
         if (p.kind != Prepared::Outside) {
             out.active_.push_back(
                 {.op = a.op,
-                 .uplift = {.settled = p.kind == Prepared::Inside, .edges = std::move(p.edges)}});
+                 .loop = {.settled = p.kind == Prepared::Inside, .edges = std::move(p.edges)}});
         }
     }
     return out;
@@ -262,14 +332,19 @@ FieldSample Evaluator::operator()(const Vec3& p, double spacing) const {
                                s.material = o.material;
                            }
                        },
-                       [&](const Uplift& o) { s.distance -= uplift_height(o, a.uplift, p, r); },
+                       [&](const Uplift& o) { s.distance -= uplift_height(o, a.loop, p, r); },
+                       [&](const SurfacePaint& o) {
+                           if (paints(o, a.loop, p, r, s.distance, spacing)) {
+                               s.material = o.material;
+                           }
+                       },
                    },
                    (*ops_)[a.op]);
     }
     return s;
 }
 
-FieldBound Evaluator::bound() const {
+FieldBound Evaluator::bound(double spacing) const {
     const Box& box = region_;
     FieldBound b{.distance = {.lo = far_away, .hi = far_away}, .material = terrain::material_none};
     for (const Active& a : active_) {
@@ -313,10 +388,24 @@ FieldBound Evaluator::bound() const {
                     // Height is height * ease * weight, the ease 1 where settled inside and
                     // anywhere from 0 to 1 elsewhere.
                     const Interval w = band_weights(o, box);
-                    const double lowest_ease = a.uplift.settled ? 1.0 : 0.0;
+                    const double lowest_ease = a.loop.settled ? 1.0 : 0.0;
                     const double x = o.height * lowest_ease * w.lo;
                     const double y = o.height * w.hi;
                     f = Interval{.lo = f.lo - std::max(x, y), .hi = f.hi - std::min(x, y)};
+                },
+                [&](const SurfacePaint& o) {
+                    const double floor = paint_floor(o, spacing);
+                    if (f.hi < floor) {
+                        return;
+                    }
+                    const Interval r = radial_range(box);
+                    const bool in_band_whole =
+                        r.lo >= o.reference_radius - o.band && r.hi <= o.reference_radius + o.band;
+                    if (a.loop.settled && in_band_whole && f.lo >= floor) {
+                        b.material = o.material;
+                    } else {
+                        b.material.reset();
+                    }
                 },
             },
             (*ops_)[a.op]);
@@ -324,8 +413,8 @@ FieldBound Evaluator::bound() const {
     return b;
 }
 
-FieldBound bound(std::span<const Operation> ops, const Box& box) {
-    return Evaluator(ops, box).bound();
+FieldBound bound(std::span<const Operation> ops, const Box& box, double spacing) {
+    return Evaluator(ops, box).bound(spacing);
 }
 
 double reach_within(const Operation& op, const Box& box) {
@@ -334,7 +423,7 @@ double reach_within(const Operation& op, const Box& box) {
         return reach(op);
     }
     const double weight = band_weights(*uplift, box).hi;
-    if (weight == 0.0 || prepare(*uplift, box, std::nullopt).kind == Prepared::Outside) {
+    if (weight == 0.0 || prepare(*loop_view(op), box, std::nullopt).kind == Prepared::Outside) {
         return 0.0;
     }
     return std::abs(uplift->height) * weight;

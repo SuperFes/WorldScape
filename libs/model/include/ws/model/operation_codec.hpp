@@ -27,6 +27,7 @@ enum class OperationKind : std::uint8_t {
     Displace = 2,
     Paint = 3,
     Uplift = 4,
+    SurfacePaint = 5,
 };
 
 inline constexpr std::uint8_t operation_format_version = 1;

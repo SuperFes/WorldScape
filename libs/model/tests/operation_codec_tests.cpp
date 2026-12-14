@@ -42,6 +42,16 @@ std::vector<Operation> samples() {
                .height = -123.25,
                .reference_radius = 12500.0,
                .band = 1000.0},
+        SurfacePaint{.loop = test::ring({.x = -0.4, .y = 0.1, .z = 1.0}, 0.2, 6, 40.0),
+                     .material = 12,
+                     .depth = 2.5,
+                     .reference_radius = 12500.0,
+                     .band = 1500.0,
+                     .seed = 0x0123456789abcdefULL,
+                     .wavelength = 80.0,
+                     .octaves = 9},
+        SurfacePaint{
+            .loop = nullptr, .material = 3, .depth = 0.0, .reference_radius = 50.0, .band = 5.0},
     };
 }
 
@@ -66,6 +76,7 @@ TEST_CASE("each operation type has its own kind", "[model][codec]") {
     CHECK(unwrap(encode(ops[3])).kind == OperationKind::Displace);
     CHECK(unwrap(encode(ops[4])).kind == OperationKind::Paint);
     CHECK(unwrap(encode(ops[5])).kind == OperationKind::Uplift);
+    CHECK(unwrap(encode(ops[6])).kind == OperationKind::SurfacePaint);
 }
 
 TEST_CASE("the payload layout is fixed", "[model][codec]") {
@@ -130,6 +141,22 @@ TEST_CASE("operation decoding classifies what it refuses", "[model][codec]") {
         }
         CHECK(code_of(kind, broken) == ws::ErrorCode::Corrupt);
     }
+}
+
+TEST_CASE("a surface paint's loop is optional, an uplift's is not", "[model][codec]") {
+    const auto whole = unwrap(encode(samples()[7]));
+    CHECK(std::get<SurfacePaint>(
+              unwrap(decode(static_cast<std::uint16_t>(whole.kind), whole.payload)))
+              .loop == nullptr);
+    // An uplift whose vertex count is zero.
+    auto uplift = unwrap(encode(samples()[5])).payload;
+    constexpr std::size_t count_at = 1 + (3 * 8);
+    uplift.resize(count_at + 4);
+    for (std::size_t i = 0; i < 4; ++i) {
+        uplift[count_at + i] = std::byte{0};
+    }
+    CHECK(code_of(static_cast<std::uint16_t>(OperationKind::Uplift), uplift) ==
+          ws::ErrorCode::Corrupt);
 }
 
 TEST_CASE("uplift decoding refuses loops it cannot hold", "[model][codec]") {

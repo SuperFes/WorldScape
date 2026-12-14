@@ -106,6 +106,20 @@ private:
     bool bad_tag_ = false;
 };
 
+// A vertex count, zero for no loop, then each vertex.
+void write_loop(ByteWriter& w, const SurfaceLoop* loop) {
+    if (loop == nullptr) {
+        w.write(std::uint32_t{0});
+        return;
+    }
+    const auto vertices = loop->vertices();
+    w.write(static_cast<std::uint32_t>(vertices.size()));
+    for (const SurfaceLoop::Vertex& v : vertices) {
+        write_vec(w, v.direction);
+        write_f64(w, v.width);
+    }
+}
+
 OperationKind write_body(ByteWriter& w, const Operation& op) {
     return std::visit(Overloaded{
                           [&](const ShapeOp& o) {
@@ -135,32 +149,37 @@ OperationKind write_body(ByteWriter& w, const Operation& op) {
                               write_f64(w, o.height);
                               write_f64(w, o.reference_radius);
                               write_f64(w, o.band);
-                              const auto vertices = o.loop->vertices();
-                              w.write(static_cast<std::uint32_t>(vertices.size()));
-                              for (const SurfaceLoop::Vertex& v : vertices) {
-                                  write_vec(w, v.direction);
-                                  write_f64(w, v.width);
-                              }
+                              write_loop(w, o.loop.get());
                               return OperationKind::Uplift;
+                          },
+                          [&](const SurfacePaint& o) {
+                              w.write(o.material);
+                              w.write(static_cast<std::uint8_t>(o.octaves));
+                              w.write(o.seed);
+                              write_f64(w, o.depth);
+                              write_f64(w, o.reference_radius);
+                              write_f64(w, o.band);
+                              write_f64(w, o.wavelength);
+                              write_loop(w, o.loop.get());
+                              return OperationKind::SurfacePaint;
                           },
                       },
                       op);
 }
 
-// Everything but the version; the count is checked against the bytes left before anything is
-// allocated for it.
-Result<Uplift> decode_uplift(Reader& r) {
+// A loop written by write_loop, null for none; the count is checked against the bytes left
+// before anything is allocated for it.
+Result<std::shared_ptr<const SurfaceLoop>> read_loop(Reader& r) {
     constexpr std::size_t vertex_bytes = 4 * sizeof(std::uint64_t);
-    Uplift o;
-    o.height = r.f64();
-    o.reference_radius = r.f64();
-    o.band = r.f64();
     const auto count = r.read<std::uint32_t>();
     if (auto read = r.finish(); !read && read.error().code == ErrorCode::Parse) {
         return std::unexpected{std::move(read.error())};
     }
+    if (count == 0) {
+        return nullptr;
+    }
     if (count > r.remaining() / vertex_bytes) {
-        return make_error(ErrorCode::Parse, "uplift loop is cut short");
+        return make_error(ErrorCode::Parse, "surface loop is cut short");
     }
     std::vector<SurfaceLoop::Vertex> vertices;
     vertices.reserve(count);
@@ -171,9 +190,42 @@ Result<Uplift> decode_uplift(Reader& r) {
     auto loop = SurfaceLoop::create(std::move(vertices));
     if (!loop) {
         return make_error(ErrorCode::Corrupt,
-                          std::format("uplift loop is not valid: {}", loop.error().message));
+                          std::format("surface loop is not valid: {}", loop.error().message));
     }
-    o.loop = std::make_shared<const SurfaceLoop>(std::move(*loop));
+    return std::make_shared<const SurfaceLoop>(std::move(*loop));
+}
+
+// Everything but the version.
+Result<Uplift> decode_uplift(Reader& r) {
+    Uplift o;
+    o.height = r.f64();
+    o.reference_radius = r.f64();
+    o.band = r.f64();
+    auto loop = read_loop(r);
+    if (!loop) {
+        return std::unexpected{std::move(loop.error())};
+    }
+    if (*loop == nullptr) {
+        return make_error(ErrorCode::Corrupt, "uplift has no loop");
+    }
+    o.loop = std::move(*loop);
+    return o;
+}
+
+Result<SurfacePaint> decode_surface_paint(Reader& r) {
+    SurfacePaint o;
+    o.material = r.read<terrain::MaterialId>();
+    o.octaves = r.read<std::uint8_t>();
+    o.seed = r.read<std::uint64_t>();
+    o.depth = r.f64();
+    o.reference_radius = r.f64();
+    o.band = r.f64();
+    o.wavelength = r.f64();
+    auto loop = read_loop(r);
+    if (!loop) {
+        return std::unexpected{std::move(loop.error())};
+    }
+    o.loop = std::move(*loop);
     return o;
 }
 
@@ -232,6 +284,14 @@ Result<Operation> decode(std::uint16_t kind, std::span<const std::byte> payload)
             return std::unexpected{std::move(uplift.error())};
         }
         op = std::move(*uplift);
+        break;
+    }
+    case OperationKind::SurfacePaint: {
+        auto paint = decode_surface_paint(r);
+        if (!paint) {
+            return std::unexpected{std::move(paint.error())};
+        }
+        op = std::move(*paint);
         break;
     }
     default:

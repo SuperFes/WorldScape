@@ -13,7 +13,10 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory>
+#include <numbers>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace ws::model;
@@ -48,6 +51,19 @@ Uplift plateau(double height = 30.0) {
                   .height = height,
                   .reference_radius = radius,
                   .band = 80.0};
+}
+
+// Soil 3 m deep over the plateau's top, fraying out up to 20 m past a loop 0.1 rad from the pole.
+SurfacePaint topsoil(std::shared_ptr<const SurfaceLoop> loop = test::ring({.z = 1.0}, 0.1, 48,
+                                                                          20.0)) {
+    return SurfacePaint{.loop = std::move(loop),
+                        .material = soil,
+                        .depth = 3.0,
+                        .reference_radius = radius,
+                        .band = 100.0,
+                        .seed = 77,
+                        .wavelength = 10.0,
+                        .octaves = 6};
 }
 
 Vec3 at_radius(Vec3 direction, double r) {
@@ -181,6 +197,77 @@ TEST_CASE("painting changes material, never shape", "[model][evaluate]") {
     CHECK(evaluate(ops, {10, 0, 950}, 0.0).material == rock);
 }
 
+TEST_CASE("surface paints coat the ground to their depth inside their loop", "[model][evaluate]") {
+    const std::vector<Operation> ops{planet(), hills(), topsoil()};
+    const auto surface_at = [&](const Vec3& direction) {
+        // The hills move the ground; find it along the direction.
+        double lo = radius - 60.0;
+        double hi = radius + 60.0;
+        for (int i = 0; i < 60; ++i) {
+            const double mid = 0.5 * (lo + hi);
+            (evaluate(ops, at_radius(direction, mid), 0.0).distance <= 0.0 ? lo : hi) = mid;
+        }
+        return lo;
+    };
+    const Vec3 up{.x = 0.02, .z = 1.0};
+    const double ground = surface_at(up);
+    CHECK(evaluate(ops, at_radius(up, ground - 1.0), 0.0).material == soil);
+    CHECK(evaluate(ops, at_radius(up, ground - 6.0), 0.0).material == rock);
+    // Sampled coarsely, a thin coat still reaches the nearest sample below the surface.
+    CHECK(evaluate(ops, at_radius(up, ground - 6.0), 10.0).material == soil);
+    // Open space above it takes the paint too, so the surface between samples is one material.
+    CHECK(evaluate(ops, at_radius(up, ground + 1.0), 0.0).material == soil);
+    // Beyond the widest fraying, and beyond the band, nothing is painted.
+    const Vec3 away = at_radius({.x = 0.2, .z = 1.0}, 1.0);
+    CHECK(evaluate(ops, at_radius(away, surface_at(away) - 1.0), 0.0).material == rock);
+    CHECK(evaluate(ops, at_radius(up, radius + 150.0), 0.0).material == rock);
+}
+
+TEST_CASE("surface paints fray past their loop by at most its width", "[model][evaluate]") {
+    const std::vector<Operation> ops{planet(), topsoil()};
+    int painted = 0;
+    int bare = 0;
+    for (int i = 0; i < 400; ++i) {
+        const double around = 2.0 * std::numbers::pi * i / 400.0;
+        // Half the width past the loop's vertices, which lie at 0.1 rad; edges dip inside.
+        const double angle = 0.1 + (10.0 / radius);
+        const Vec3 p = at_radius({.x = ws::dmath::sin(angle) * ws::dmath::cos(around),
+                                  .y = ws::dmath::sin(angle) * ws::dmath::sin(around),
+                                  .z = ws::dmath::cos(angle)},
+                                 radius - 1.0);
+        (evaluate(ops, p, 0.0).material == soil ? painted : bare) += 1;
+        // Well inside, always; past the widest fraying, never.
+        const double in = 0.09;
+        REQUIRE(evaluate(ops,
+                         at_radius({.x = ws::dmath::sin(in) * ws::dmath::cos(around),
+                                    .y = ws::dmath::sin(in) * ws::dmath::sin(around),
+                                    .z = ws::dmath::cos(in)},
+                                   radius - 1.0),
+                         0.0)
+                    .material == soil);
+        const double out = 0.1 + (21.0 / radius);
+        REQUIRE(evaluate(ops,
+                         at_radius({.x = ws::dmath::sin(out) * ws::dmath::cos(around),
+                                    .y = ws::dmath::sin(out) * ws::dmath::sin(around),
+                                    .z = ws::dmath::cos(out)},
+                                   radius - 1.0),
+                         0.0)
+                    .material == rock);
+    }
+    // The border frays: some of the ring is painted and some is not.
+    CHECK(painted > 20);
+    CHECK(bare > 20);
+}
+
+TEST_CASE("a surface paint without a loop coats the whole surface", "[model][evaluate]") {
+    SurfacePaint everywhere = topsoil(nullptr);
+    const std::vector<Operation> ops{planet(), everywhere};
+    for (const Vec3 d : {Vec3{.x = 1.0}, Vec3{.y = -1.0}, Vec3{.x = 0.3, .z = -1.0}}) {
+        CHECK(evaluate(ops, at_radius(d, radius - 2.0), 0.0).material == soil);
+        CHECK(evaluate(ops, at_radius(d, radius - 4.0), 0.0).material == rock);
+    }
+}
+
 TEST_CASE("uplifts raise the ground inside their loop and ease across its width",
           "[model][evaluate]") {
     const std::vector<Operation> flat{planet()};
@@ -210,11 +297,16 @@ TEST_CASE("uplifts raise the ground inside their loop and ease across its width"
 }
 
 TEST_CASE("a prepared region evaluates exactly like each point", "[model][evaluate]") {
-    const std::vector<Operation> ops{planet(), hills(), plateau(),
-                                     Uplift{.loop = test::ring({.x = 0.1, .z = 1.0}, 0.03, 7, 35.0),
-                                            .height = -12.0,
-                                            .reference_radius = radius,
-                                            .band = 80.0}};
+    const std::vector<Operation> ops{
+        planet(),
+        hills(),
+        plateau(),
+        Uplift{.loop = test::ring({.x = 0.1, .z = 1.0}, 0.03, 7, 35.0),
+               .height = -12.0,
+               .reference_radius = radius,
+               .band = 80.0},
+        topsoil(),
+        topsoil(test::ring({.x = 0.12, .y = 0.05, .z = 1.0}, 0.02, 5, 12.0))};
     ws::dmath::Rng rng{19};
     for (int i = 0; i < 60; ++i) {
         const Vec3 c =
@@ -233,11 +325,16 @@ TEST_CASE("a prepared region evaluates exactly like each point", "[model][evalua
 
 TEST_CASE("regions refined from a prepared region evaluate exactly like each point",
           "[model][evaluate]") {
-    const std::vector<Operation> ops{planet(), hills(), plateau(),
-                                     Uplift{.loop = test::ring({.x = 0.1, .z = 1.0}, 0.03, 7, 35.0),
-                                            .height = -12.0,
-                                            .reference_radius = radius,
-                                            .band = 80.0}};
+    const std::vector<Operation> ops{
+        planet(),
+        hills(),
+        plateau(),
+        Uplift{.loop = test::ring({.x = 0.1, .z = 1.0}, 0.03, 7, 35.0),
+               .height = -12.0,
+               .reference_radius = radius,
+               .band = 80.0},
+        topsoil(),
+        topsoil(test::ring({.x = 0.12, .y = 0.05, .z = 1.0}, 0.02, 5, 12.0))};
     ws::dmath::Rng rng{23};
     for (int i = 0; i < 40; ++i) {
         const Vec3 c =
@@ -257,7 +354,7 @@ TEST_CASE("regions refined from a prepared region evaluate exactly like each poi
             const Evaluator local = field.within(part);
             const Evaluator finer = local.within(Box{.min = part.min, .max = part.min});
             REQUIRE(finer(part.min, 1.0) == evaluate(ops, part.min, 1.0));
-            const FieldBound b = local.bound();
+            const FieldBound b = local.bound(1.0);
             for (int k = 0; k < 25; ++k) {
                 const Vec3 p{.x = rng.uniform(part.min.x, part.max.x),
                              .y = rng.uniform(part.min.y, part.max.y),
@@ -275,9 +372,9 @@ TEST_CASE("an uplift settled over a region bounds it by exactly its height", "[m
     // Well inside the plateau and within its band, the ground is raised by its full height.
     const std::vector<Operation> ops{planet(), plateau()};
     const Vec3 c{.z = radius + 5.0};
-    const FieldBound b = bound(ops, Box{.min = c, .max = c}.expanded(2.0));
+    const FieldBound b = bound(ops, Box{.min = c, .max = c}.expanded(2.0), 1.0);
     const FieldBound flat =
-        bound(std::vector<Operation>{planet()}, Box{.min = c, .max = c}.expanded(2.0));
+        bound(std::vector<Operation>{planet()}, Box{.min = c, .max = c}.expanded(2.0), 1.0);
     const double h = std::get<Uplift>(ops[1]).height;
     CHECK(b.distance.lo == Approx(flat.distance.lo - h));
     CHECK(b.distance.hi == Approx(flat.distance.hi - h));
@@ -294,6 +391,18 @@ TEST_CASE("an uplift reaches only where its loop leaves something inside", "[mod
     CHECK(reach_within(up, Box{.min = high, .max = high}.expanded(5.0)) == 0.0);
     CHECK(reach_within(Operation{hills()}, Box{.min = beyond, .max = beyond}) == reach(hills()));
 }
+
+namespace {
+
+// Rock 30 m deep under a loop, over the soil painted before it.
+SurfacePaint deep_rock() {
+    SurfacePaint p = topsoil(test::ring({.x = 0.05, .y = -0.03, .z = 1.0}, 0.04, 6, 25.0));
+    p.material = rock;
+    p.depth = 30.0;
+    return p;
+}
+
+} // namespace
 
 TEST_CASE("bounds contain every evaluation in the box", "[model][evaluate]") {
     Displace ridges = hills();
@@ -316,6 +425,9 @@ TEST_CASE("bounds contain every evaluation in the box", "[model][evaluate]") {
               .material = ore},
         plateau(),
         plateau(-45.0),
+        topsoil(),
+        topsoil(nullptr),
+        deep_rock(),
     };
     ws::dmath::Rng rng{33};
     int certain = 0;
@@ -327,14 +439,15 @@ TEST_CASE("bounds contain every evaluation in the box", "[model][evaluate]") {
         const Box box =
             Box{.min = {.x = cx, .y = cy, .z = cz}, .max = {.x = cx, .y = cy, .z = cz}}.expanded(
                 size);
-        const FieldBound b = bound(ops, box);
+        const double spacing = rng.uniform(0.0, 20.0);
+        const FieldBound b = bound(ops, box, spacing);
         REQUIRE(b.distance.lo <= b.distance.hi);
         certain += b.material.has_value() ? 1 : 0;
         for (int j = 0; j < 40; ++j) {
             const double x = rng.uniform(box.min.x, box.max.x);
             const double y = rng.uniform(box.min.y, box.max.y);
             const double z = rng.uniform(box.min.z, box.max.z);
-            const FieldSample s = evaluate(ops, {.x = x, .y = y, .z = z}, rng.uniform(0.0, 20.0));
+            const FieldSample s = evaluate(ops, {.x = x, .y = y, .z = z}, spacing);
             REQUIRE(s.distance >= b.distance.lo);
             REQUIRE(s.distance <= b.distance.hi);
             if (b.material) {
@@ -391,12 +504,35 @@ TEST_CASE("operations are checked and know their reach", "[model][operation]") {
     CHECK(top.min.z == Approx((radius - 160.0) * ws::dmath::cos(0.12)));
     CHECK(top.max.x == Approx((radius + 160.0) * ws::dmath::sin(0.12)));
     CHECK(top.min.x == Approx(-top.max.x));
-    // Clockwise, the loop raises all but the cap, which no box short of everywhere holds.
+    // Clockwise, the loop raises all but the cap: the whole shell.
     Uplift around = plateau();
     std::vector<SurfaceLoop::Vertex> v(around.loop->vertices().rbegin(),
                                        around.loop->vertices().rend());
     around.loop = std::make_shared<const SurfaceLoop>(SurfaceLoop::create(std::move(v)).value());
-    CHECK(influence(around).is_everywhere());
+    constexpr double outer = radius + 160.0;
+    const Box shell{.min = {.x = -outer, .y = -outer, .z = -outer},
+                    .max = {.x = outer, .y = outer, .z = outer}};
+    CHECK(influence(around) == shell);
+
+    CHECK(is_valid(topsoil()));
+    CHECK(is_valid(topsoil(nullptr)));
+    SurfacePaint coat = topsoil();
+    coat.material = ws::terrain::material_none;
+    CHECK_FALSE(is_valid(coat));
+    coat = topsoil();
+    coat.depth = -1.0;
+    CHECK_FALSE(is_valid(coat));
+    coat = topsoil();
+    coat.octaves = 0;
+    CHECK_FALSE(is_valid(coat));
+    CHECK(reach(topsoil()) == 0.0);
+    // Paint acts within its band, a single band, out to its widest fraying.
+    const Box coated = influence(topsoil());
+    CHECK(coated.max.z == Approx(radius + 100.0));
+    CHECK(coated.max.x == Approx((radius + 100.0) * ws::dmath::sin(0.12)));
+    const double whole = radius + 100.0;
+    CHECK(influence(topsoil(nullptr)) == Box{.min = {.x = -whole, .y = -whole, .z = -whole},
+                                             .max = {.x = whole, .y = whole, .z = whole}});
 }
 
 TEST_CASE("outside its influence an operation changes only far distances", "[model][operation]") {
@@ -408,17 +544,27 @@ TEST_CASE("outside its influence an operation changes only far distances", "[mod
         const double r = rng.uniform(1.0, 30.0);
         const double blend = rng.uniform(0.0, 20.0);
         const auto combine = (i % 2 == 0) ? Combine::Add : Combine::Subtract;
-        const Operation op =
-            i % 3 == 2 ? Operation{Uplift{.loop = test::ring({.x = cx, .y = cy, .z = cz},
-                                                             r / radius, 5 + (i % 7), blend + 1.0),
-                                          .height = (i % 2 == 0) ? r : -r,
-                                          .reference_radius = radius,
-                                          .band = 2.0 * r}}
-                       : Operation{ShapeOp{
-                             .shape = Sphere{.centre = {.x = cx, .y = cy, .z = cz}, .radius = r},
-                             .combine = combine,
-                             .blend = blend,
-                             .material = soil}};
+        const Vec3 centre{.x = cx, .y = cy, .z = cz};
+        const auto loop = test::ring(centre, r / radius, 5 + (i % 7), blend + 1.0);
+        Operation op = ShapeOp{.shape = Sphere{.centre = centre, .radius = r},
+                               .combine = combine,
+                               .blend = blend,
+                               .material = soil};
+        if (i % 5 == 4) {
+            op = SurfacePaint{.loop = loop,
+                              .material = ore,
+                              .depth = r,
+                              .reference_radius = radius,
+                              .band = 2.0 * r,
+                              .seed = 4,
+                              .wavelength = 3.0,
+                              .octaves = 4};
+        } else if (i % 3 == 2) {
+            op = Uplift{.loop = loop,
+                        .height = (i % 2 == 0) ? r : -r,
+                        .reference_radius = radius,
+                        .band = 2.0 * r};
+        }
         const Box reach = influence(op);
         const std::vector<Operation> before{planet(), hills()};
         const std::vector<Operation> after{planet(), hills(), op};

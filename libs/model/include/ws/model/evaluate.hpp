@@ -46,13 +46,13 @@ public:
 
     [[nodiscard]] FieldSample operator()(const Vec3& p, double spacing) const;
 
-    // What operator() can give anywhere in the region at any spacing.
-    [[nodiscard]] FieldBound bound() const;
+    // What operator() can give anywhere in the region at this spacing.
+    [[nodiscard]] FieldBound bound(double spacing) const;
 
-    // What an uplift needs from the region: either the loop's easing reaches none of it, so the
-    // whole region is inside the loop (regions wholly outside leave the uplift out), or the edges
-    // that can be nearest to some point in it.
-    struct UpliftRegion {
+    // What an operation acting across a loop needs from the region: either the loop's easing or
+    // fraying reaches none of it, so the whole region is inside the loop (regions wholly outside
+    // leave the operation out), or the edges that can be nearest to some point in it.
+    struct LoopRegion {
         bool settled = false;
         std::vector<std::uint32_t> edges;
     };
@@ -60,8 +60,8 @@ public:
 private:
     struct Active {
         std::uint32_t op = 0;
-        // Only for uplifts.
-        UpliftRegion uplift;
+        // Only for operations with a loop.
+        LoopRegion loop;
     };
 
     Evaluator(std::shared_ptr<const std::vector<Operation>> ops, const Box& region);
@@ -71,7 +71,7 @@ private:
     std::vector<Active> active_;
 };
 
-[[nodiscard]] FieldBound bound(std::span<const Operation> ops, const Box& box);
+[[nodiscard]] FieldBound bound(std::span<const Operation> ops, const Box& box, double spacing);
 
 // How far the operation can move the field's values anywhere in the box: at most reach(), and
 // nothing for an uplift whose loop leaves the whole box outside it.

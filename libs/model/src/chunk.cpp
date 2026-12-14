@@ -131,7 +131,7 @@ Result<terrain::ChunkSamples> sample_chunk(const terrain::ChunkLayout& layout, s
     const double spacing = frame->spacing;
 
     const Evaluator field(active, frame->samples);
-    if (const auto uniform = uniform_sample(field.bound(), spacing)) {
+    if (const auto uniform = uniform_sample(field.bound(spacing), spacing)) {
         return terrain::ChunkSamples::filled(*uniform);
     }
 
@@ -149,7 +149,7 @@ Result<terrain::ChunkSamples> sample_chunk(const terrain::ChunkLayout& layout, s
                           unsigned edge) {
         Evaluator local = parent.within(
             Box{.min = at(x0, y0, z0), .max = at(x0 + edge - 1, y0 + edge - 1, z0 + edge - 1)});
-        const auto uniform = uniform_sample(local.bound(), spacing);
+        const auto uniform = uniform_sample(local.bound(spacing), spacing);
         if (uniform || edge == fine_block_edge) {
             for (unsigned z = z0; z < z0 + edge; ++z) {
                 for (unsigned y = y0; y < y0 + edge; ++y) {

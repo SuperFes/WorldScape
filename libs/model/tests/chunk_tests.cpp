@@ -26,6 +26,7 @@ namespace {
 
 constexpr terrain::MaterialId rock = 1;
 constexpr terrain::MaterialId soil = 2;
+constexpr terrain::MaterialId ore = 3;
 constexpr double radius = 1000.0;
 
 terrain::ChunkLayout layout() {
@@ -164,6 +165,18 @@ TEST_CASE("leaving out distant operations never changes a chunk", "[model][chunk
                                     .reference_radius = radius,
                                     .band = 80.0});
         }
+        if (i % 10 == 7) {
+            ops.emplace_back(SurfacePaint{.loop = test::ring(at, rng.uniform(0.005, 0.05),
+                                                             3 + static_cast<int>(rng.below(20)),
+                                                             rng.uniform(2.0, 30.0)),
+                                          .material = ore,
+                                          .depth = rng.uniform(0.5, 8.0),
+                                          .reference_radius = radius,
+                                          .band = 80.0,
+                                          .seed = rng.next(),
+                                          .wavelength = rng.uniform(1.0, 10.0),
+                                          .octaves = 5});
+        }
         if (i == 60) {
             Displace extra = hills();
             extra.seed = 99;
@@ -186,7 +199,7 @@ TEST_CASE("leaving out distant operations never changes a chunk", "[model][chunk
     CHECK(narrowed > 0);
 }
 
-TEST_CASE("uplifted chunks hold the model's samples at every depth", "[model][chunk]") {
+TEST_CASE("uplifted and painted chunks hold the model's samples at every depth", "[model][chunk]") {
     const auto l = layout();
     std::vector<Operation> ops = world();
     // A plateau a third of the planet across with a jagged edge, and a basin inside it.
@@ -198,6 +211,24 @@ TEST_CASE("uplifted chunks hold the model's samples at every depth", "[model][ch
                             .height = -35.0,
                             .reference_radius = radius,
                             .band = 120.0});
+    // Soil everywhere, and a thin coat of ore across the plateau's edge.
+    ops.emplace_back(SurfacePaint{.loop = nullptr,
+                                  .material = soil,
+                                  .depth = 4.0,
+                                  .reference_radius = radius,
+                                  .band = 120.0,
+                                  .seed = 3,
+                                  .wavelength = 20.0,
+                                  .octaves = 6});
+    ops.emplace_back(
+        SurfacePaint{.loop = test::ring({.x = 0.55, .y = 0.1, .z = 1.0}, 0.15, 7, 40.0),
+                     .material = ore,
+                     .depth = 0.5,
+                     .reference_radius = radius,
+                     .band = 120.0,
+                     .seed = 4,
+                     .wavelength = 15.0,
+                     .octaves = 8});
     // Chunks inside, outside and across both edges, coarse and fine.
     for (const Vec3& direction :
          {Vec3{.z = 1.0}, Vec3{.x = 0.75, .z = 1.0}, Vec3{.x = 0.3, .z = 1.0},
@@ -212,7 +243,7 @@ TEST_CASE("uplifted chunks hold the model's samples at every depth", "[model][ch
 
 TEST_CASE("material deep inside does not depend on distant carving", "[model][chunk]") {
     const auto l = layout();
-    constexpr terrain::MaterialId ore = 3;
+
     // The pit is carved before the ore body is added, far enough above the chunk to be left out
     // of it; the chunk lies deep inside both the planet and the ore.
     const std::vector<Operation> ops{

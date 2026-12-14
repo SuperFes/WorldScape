@@ -91,7 +91,31 @@ struct Uplift {
     }
 };
 
-using Operation = std::variant<ShapeOp, Displace, Paint, Uplift>;
+// Paints the ground inside a loop on the surface: whatever lies above `depth` metres below the
+// surface as the model stands, or above one sample spacing below it where the model is sampled
+// more coarsely than that, so a thin coat still shows at every level of detail. Past the loop the
+// paint reaches out by up to each vertex's width, how far set by fractal surface noise from
+// `wavelength` metres down to the finest detail sampled, so the borders where later paints overlap
+// earlier ones fray naturally at every scale. It acts only within `band` metres of the reference
+// radius. A loop left empty paints the whole surface.
+struct SurfacePaint {
+    std::shared_ptr<const SurfaceLoop> loop;
+    terrain::MaterialId material = terrain::material_none;
+    double depth = 1.0;
+    double reference_radius = 1.0;
+    double band = 1.0;
+    std::uint64_t seed = 0;
+    double wavelength = 1.0;
+    int octaves = 1;
+    friend bool operator==(const SurfacePaint& a, const SurfacePaint& b) noexcept {
+        const bool same_loop = a.loop == b.loop || (a.loop && b.loop && *a.loop == *b.loop);
+        return same_loop && a.material == b.material && a.depth == b.depth &&
+               a.reference_radius == b.reference_radius && a.band == b.band && a.seed == b.seed &&
+               a.wavelength == b.wavelength && a.octaves == b.octaves;
+    }
+};
+
+using Operation = std::variant<ShapeOp, Displace, Paint, Uplift, SurfacePaint>;
 
 // Finite parameters within their meaningful ranges; solid-making operations carry a solid
 // material.
