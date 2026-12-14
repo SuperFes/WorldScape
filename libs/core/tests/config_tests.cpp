@@ -4,8 +4,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -145,4 +147,18 @@ file = "yes"
     REQUIRE(bad);
     CHECK_FALSE(ws::log::apply_config(logger, *bad, "."));
     CHECK(logger.level(ws::log::general) == ws::log::Level::Info);
+}
+
+TEST_CASE("config tables report settings nobody reads", "[core][config]") {
+    const auto config = ws::Config::parse("[world]\nradius_m = 1\nraduis_m = 2\n", "t.toml");
+    REQUIRE(config);
+    const auto world = config->section("world");
+    REQUIRE(world);
+    constexpr std::array<std::string_view, 2> known{"radius_m", "raduis_m"};
+    CHECK(world->check_keys(known));
+    constexpr std::array<std::string_view, 1> strict{"radius_m"};
+    const auto refused = world->check_keys(strict);
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().code == ws::ErrorCode::InvalidArgument);
+    CHECK(refused.error().message == "t.toml: unknown setting 'world.raduis_m'");
 }

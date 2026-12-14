@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <format>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,6 +28,9 @@ public:
     [[nodiscard]] bool contains(std::string_view path) const;
     // Keys of the table at path ("" for the root), sorted. Order-sensitive settings use arrays.
     [[nodiscard]] Result<std::vector<std::string>> keys(std::string_view path = "") const;
+    // InvalidArgument naming the first key of this table that is not in `known`, so a misspelt
+    // setting is reported instead of ignored.
+    [[nodiscard]] Status check_keys(std::span<const std::string_view> known) const;
     // The table at path as its own Config; errors name the full path from the original root.
     [[nodiscard]] Result<Config> section(std::string_view path) const;
     // Like section, but an absent table is an empty Config rather than an error.

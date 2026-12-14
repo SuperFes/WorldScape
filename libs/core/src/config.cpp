@@ -2,6 +2,7 @@
 
 #include <toml++/toml.hpp>
 
+#include <algorithm>
 #include <sstream>
 #include <utility>
 
@@ -86,6 +87,20 @@ Result<Config> Config::load(const std::filesystem::path& path) {
 
 bool Config::contains(std::string_view path) const {
     return static_cast<bool>(impl_->table.at_path(path));
+}
+
+Status Config::check_keys(std::span<const std::string_view> known) const {
+    auto present = keys();
+    if (!present) {
+        return std::unexpected(std::move(present.error()));
+    }
+    for (const auto& key : *present) {
+        if (std::ranges::find(known, key) == known.end()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              std::format("{}: unknown setting '{}'", source(), full_path(key)));
+        }
+    }
+    return {};
 }
 
 Result<std::vector<std::string>> Config::keys(std::string_view path) const {

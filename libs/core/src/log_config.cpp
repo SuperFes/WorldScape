@@ -13,8 +13,8 @@ namespace ws::log {
 
 namespace {
 
-constexpr std::array known_keys{"level", "console", "file",    "directory",
-                                "stem",  "keep",    "channels"};
+constexpr std::array<std::string_view, 7> known_keys{"level", "console", "file",    "directory",
+                                                     "stem",  "keep",    "channels"};
 
 Result<Level> level_at(const Config& config, std::string_view path) {
     auto text = config.get<std::string>(path);
@@ -34,21 +34,6 @@ struct LevelPlan {
     std::optional<Level> global;
     std::vector<std::pair<std::string, Level>> channels;
 };
-
-Status check_keys(const Config& log_section) {
-    auto keys = log_section.keys();
-    if (!keys) {
-        return std::unexpected(std::move(keys.error()));
-    }
-    for (const auto& key : *keys) {
-        if (std::ranges::find(known_keys, key) == known_keys.end()) {
-            return make_error(ErrorCode::InvalidArgument,
-                              std::format("{}: unknown setting '{}.{}'", log_section.source(),
-                                          log_section.prefix(), key));
-        }
-    }
-    return {};
-}
 
 Result<LevelPlan> read_levels(const Config& log_section) {
     LevelPlan plan;
@@ -133,7 +118,7 @@ Result<std::vector<std::shared_ptr<Sink>>> make_sinks(const Config& log_section,
 Result<std::vector<std::shared_ptr<Sink>>>
 apply_config(Logger& logger, const Config& log_section,
              const std::filesystem::path& base_directory) {
-    if (auto checked = check_keys(log_section); !checked) {
+    if (auto checked = log_section.check_keys(known_keys); !checked) {
         return std::unexpected(std::move(checked.error()));
     }
     auto levels = read_levels(log_section);
