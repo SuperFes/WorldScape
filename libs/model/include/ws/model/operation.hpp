@@ -13,7 +13,9 @@ namespace ws::model {
 // history order, make of empty space.
 
 enum class Combine : std::uint8_t {
-    // Solid where the shape or the model is: the shape's material where it is the nearer surface.
+    // Solid where the shape or the model is. Everything inside the shape takes its material, and
+    // so does open space where the shape is the nearer surface: a fillet blended between the two
+    // belongs to whichever surface it is closer to.
     Add,
     // Carves the shape out; walls keep the material they cut into.
     Subtract,

@@ -176,6 +176,29 @@ TEST_CASE("leaving out distant operations never changes a chunk", "[model][chunk
     CHECK(narrowed > 0);
 }
 
+TEST_CASE("material deep inside does not depend on distant carving", "[model][chunk]") {
+    const auto l = layout();
+    constexpr terrain::MaterialId ore = 3;
+    // The pit is carved before the ore body is added, far enough above the chunk to be left out
+    // of it; the chunk lies deep inside both the planet and the ore.
+    const std::vector<Operation> ops{
+        ShapeOp{.shape = Sphere{.centre = {}, .radius = radius},
+                .combine = Combine::Add,
+                .material = rock},
+        ShapeOp{.shape = Sphere{.centre = {.x = 0, .y = 0, .z = radius}, .radius = 50.0},
+                .combine = Combine::Subtract},
+        ShapeOp{.shape = Sphere{.centre = {.x = 0, .y = 0, .z = 700.0}, .radius = 270.0},
+                .combine = Combine::Add,
+                .material = ore},
+    };
+    const auto key = chunk_at(l, Vec3{.x = 0, .y = 0, .z = 700.0}, l.finest_depth());
+    CHECK(relevant_operations(ops, unwrap(chunk_frame(l, key))).size() == 2);
+    const auto samples = unwrap(sample_chunk(l, key, ops));
+    CHECK(same(samples, reference(l, key, ops)));
+    REQUIRE(samples.is_uniform());
+    CHECK(samples.uniform_value().material == ore);
+}
+
 TEST_CASE("coarser chunks show the same ground with less detail", "[model][chunk]") {
     const auto l = layout();
     const std::vector<Operation> ops = world();

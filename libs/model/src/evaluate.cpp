@@ -60,7 +60,7 @@ FieldSample evaluate(std::span<const Operation> ops, const Vec3& p, double spaci
                            const double d = distance(o.shape, p);
                            switch (o.combine) {
                            case Combine::Add:
-                               if (d < s.distance) {
+                               if (d <= 0.0 || d < s.distance) {
                                    s.material = o.material;
                                }
                                s.distance = smooth_min(s.distance, d, o.blend);
@@ -96,9 +96,9 @@ FieldBound bound(std::span<const Operation> ops, const Box& box) {
                     const double seam = o.blend * 0.25;
                     switch (o.combine) {
                     case Combine::Add:
-                        if (r.hi < f.lo) {
+                        if (r.hi <= 0.0 || r.hi < f.lo) {
                             b.material = o.material;
-                        } else if (r.lo < f.hi) {
+                        } else if (r.lo <= 0.0 || r.lo < f.hi) {
                             b.material.reset();
                         }
                         f = Interval{.lo = std::min(f.lo, r.lo) - seam, .hi = std::min(f.hi, r.hi)};

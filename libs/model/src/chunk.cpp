@@ -71,10 +71,14 @@ std::vector<Operation> relevant_operations(std::span<const Operation> ops,
     std::vector<bool> keep(ops.size(), false);
     double later_reach = 0.0;
     const double saturation = saturation_spacings * frame.spacing;
+    // Only operations that are kept can move what this chunk sees: one acting farther away changes
+    // values there only where they stay beyond its distance, which already saturates.
     for (std::size_t i = ops.size(); i-- > 0;) {
         const Operation& op = ops[i];
         keep[i] = box_gap(influence(op), frame.samples) < saturation + later_reach;
-        later_reach += reach(op);
+        if (keep[i]) {
+            later_reach += reach(op);
+        }
     }
     std::vector<Operation> kept;
     for (std::size_t i = 0; i < ops.size(); ++i) {
