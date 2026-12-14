@@ -1,5 +1,6 @@
 ws_add_library(model
     SOURCES
+        src/arcs.cpp
         src/chunk.cpp
         src/evaluate.cpp
         src/ground.cpp
@@ -7,6 +8,7 @@ ws_add_library(model
         src/operation_codec.cpp
         src/shape.cpp
         src/surface_loop.cpp
+        src/surface_path.cpp
     DEPENDS
         ws::core
         ws::dmath
@@ -21,4 +23,5 @@ ws_add_tests(model
     tests/ground_tests.cpp
     tests/operation_codec_tests.cpp
     tests/shape_tests.cpp
-    tests/surface_loop_tests.cpp)
+    tests/surface_loop_tests.cpp
+    tests/surface_path_tests.cpp)

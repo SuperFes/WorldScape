@@ -1,5 +1,7 @@
 #include <ws/model/surface_loop.hpp>
 
+#include "arcs.hpp"
+
 #include <ws/core/assert.hpp>
 #include <ws/dmath/math.hpp>
 
@@ -143,55 +145,33 @@ Result<SurfaceLoop> SurfaceLoop::create(std::vector<Vertex> vertices) {
 SurfaceLoop::SurfaceLoop(std::vector<Vertex> vertices) : vertices_(std::move(vertices)) {
     const std::size_t n = vertices_.size();
     normals_.reserve(n);
-    Vec3 sum;
+    std::vector<Vec3> directions;
+    directions.reserve(n);
     double turning = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
         const Vec3& a = vertices_[i].direction;
         const Vec3& b = vertices_[(i + 1) % n].direction;
         normals_.push_back(dmath::normalized(dmath::cross(a, b)));
         max_width_ = std::max(max_width_, vertices_[i].width);
-        sum = sum + a;
+        directions.push_back(a);
         turning += turn(vertices_[(i + n - 1) % n].direction, a, b);
     }
     // Gauss-Bonnet for a geodesic polygon.
     area_ = std::clamp((2.0 * std::numbers::pi) - turning, 0.0, 4.0 * std::numbers::pi);
 
-    cap_angle_ = std::numbers::pi;
-    const double length = dmath::length(sum);
-    if (length > unit_tolerance) {
-        cap_centre_ = sum * (1.0 / length);
-        double widest = 0.0;
-        for (const Vertex& v : vertices_) {
-            widest = std::max(widest, angle_between(cap_centre_, v.direction));
-        }
-        // Under a hemisphere a cap is convex, so it holds every arc between its vertices, and an
-        // enclosed region smaller than a hemisphere is the part inside it.
-        if (widest < 0.5 * std::numbers::pi && area_ < 2.0 * std::numbers::pi) {
-            cap_angle_ = widest;
-        }
-    } else {
-        cap_centre_ = Vec3{.x = 0.0, .y = 0.0, .z = 1.0};
-    }
+    // Under a hemisphere a cap holds every arc between its vertices, and an enclosed region
+    // smaller than a hemisphere is the part inside it.
+    const detail::Cap cap = detail::vertex_cap(directions);
+    cap_centre_ = cap.centre;
+    cap_angle_ = cap.angle < 0.5 * std::numbers::pi && area_ < 2.0 * std::numbers::pi
+                     ? cap.angle
+                     : std::numbers::pi;
 }
 
 SurfaceLoop::EdgePoint SurfaceLoop::edge_point(std::size_t e, const Vec3& q) const {
-    const Vec3& a = vertices_[e].direction;
-    const Vec3& b = vertices_[(e + 1) % vertices_.size()].direction;
-    const Vec3& n = normals_[e];
-    const double height = dmath::dot(q, n);
-    const Vec3 flat = q - (n * height);
-    // Within the arc when the projection lies between its ends, seen about the normal.
-    const bool past_a = dmath::dot(dmath::cross(a, flat), n) >= 0.0;
-    const bool before_b = dmath::dot(dmath::cross(flat, b), n) >= 0.0;
-    if (past_a && before_b && dmath::length(flat) > 0.0) {
-        const double span = angle_between(a, b);
-        const double along = std::clamp(angle_between(a, dmath::normalized(flat)) / span, 0.0, 1.0);
-        return {.angle = dmath::atan2(std::abs(height), dmath::length(flat)), .along = along};
-    }
-    const double to_a = angle_between(q, a);
-    const double to_b = angle_between(q, b);
-    return to_b < to_a ? EdgePoint{.angle = to_b, .along = 1.0}
-                       : EdgePoint{.angle = to_a, .along = 0.0};
+    const detail::ArcPoint p = detail::arc_point(
+        vertices_[e].direction, vertices_[(e + 1) % vertices_.size()].direction, normals_[e], q);
+    return {.angle = p.angle, .along = p.along};
 }
 
 double SurfaceLoop::edge_angle(std::size_t e, const Vec3& q) const {
