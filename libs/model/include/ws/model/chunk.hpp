@@ -28,7 +28,7 @@ struct ChunkFrame {
 
 // The operations, in history order, that can change a sample of a chunk with this frame. Stored
 // distances saturate, so an operation can be left out when it acts farther away than saturation
-// reaches, plus however far the operations kept after it can still move surfaces.
+// reaches, plus however far the operations kept after it can still move values at the samples.
 [[nodiscard]] std::vector<Operation> relevant_operations(std::span<const Operation> ops,
                                                          const ChunkFrame& frame);
 // The same choice as one flag per operation.

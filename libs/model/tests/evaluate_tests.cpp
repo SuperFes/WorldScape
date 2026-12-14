@@ -231,6 +231,70 @@ TEST_CASE("a prepared region evaluates exactly like each point", "[model][evalua
     }
 }
 
+TEST_CASE("regions refined from a prepared region evaluate exactly like each point",
+          "[model][evaluate]") {
+    const std::vector<Operation> ops{planet(), hills(), plateau(),
+                                     Uplift{.loop = test::ring({.x = 0.1, .z = 1.0}, 0.03, 7, 35.0),
+                                            .height = -12.0,
+                                            .reference_radius = radius,
+                                            .band = 80.0}};
+    ws::dmath::Rng rng{23};
+    for (int i = 0; i < 40; ++i) {
+        const Vec3 c =
+            at_radius({.x = rng.uniform(-0.15, 0.15), .y = rng.uniform(-0.15, 0.15), .z = 1.0},
+                      radius + rng.uniform(-40.0, 40.0));
+        const Box box = Box{.min = c, .max = c}.expanded(rng.uniform(5.0, 60.0));
+        const Evaluator field(ops, box);
+        for (int j = 0; j < 6; ++j) {
+            // A part of the box, refined once and then again within itself.
+            const Vec3 corner{.x = rng.uniform(box.min.x, box.max.x),
+                              .y = rng.uniform(box.min.y, box.max.y),
+                              .z = rng.uniform(box.min.z, box.max.z)};
+            const Box part{.min = corner,
+                           .max = {.x = rng.uniform(corner.x, box.max.x),
+                                   .y = rng.uniform(corner.y, box.max.y),
+                                   .z = rng.uniform(corner.z, box.max.z)}};
+            const Evaluator local = field.within(part);
+            const Evaluator finer = local.within(Box{.min = part.min, .max = part.min});
+            REQUIRE(finer(part.min, 1.0) == evaluate(ops, part.min, 1.0));
+            const FieldBound b = local.bound();
+            for (int k = 0; k < 25; ++k) {
+                const Vec3 p{.x = rng.uniform(part.min.x, part.max.x),
+                             .y = rng.uniform(part.min.y, part.max.y),
+                             .z = rng.uniform(part.min.z, part.max.z)};
+                const FieldSample at = local(p, 1.0);
+                REQUIRE(at == evaluate(ops, p, 1.0));
+                REQUIRE(at.distance >= b.distance.lo);
+                REQUIRE(at.distance <= b.distance.hi);
+            }
+        }
+    }
+}
+
+TEST_CASE("an uplift settled over a region bounds it by exactly its height", "[model][evaluate]") {
+    // Well inside the plateau and within its band, the ground is raised by its full height.
+    const std::vector<Operation> ops{planet(), plateau()};
+    const Vec3 c{.z = radius + 5.0};
+    const FieldBound b = bound(ops, Box{.min = c, .max = c}.expanded(2.0));
+    const FieldBound flat =
+        bound(std::vector<Operation>{planet()}, Box{.min = c, .max = c}.expanded(2.0));
+    const double h = std::get<Uplift>(ops[1]).height;
+    CHECK(b.distance.lo == Approx(flat.distance.lo - h));
+    CHECK(b.distance.hi == Approx(flat.distance.hi - h));
+}
+
+TEST_CASE("an uplift reaches only where its loop leaves something inside", "[model][evaluate]") {
+    const Operation up = plateau();
+    const Vec3 inside{.z = radius};
+    const Vec3 beyond = at_radius({.x = 1.0, .z = 1.0}, radius);
+    CHECK(reach_within(up, Box{.min = inside, .max = inside}.expanded(5.0)) == 30.0);
+    CHECK(reach_within(up, Box{.min = beyond, .max = beyond}.expanded(5.0)) == 0.0);
+    // Far above the band, nothing moves.
+    const Vec3 high{.z = radius + 500.0};
+    CHECK(reach_within(up, Box{.min = high, .max = high}.expanded(5.0)) == 0.0);
+    CHECK(reach_within(Operation{hills()}, Box{.min = beyond, .max = beyond}) == reach(hills()));
+}
+
 TEST_CASE("bounds contain every evaluation in the box", "[model][evaluate]") {
     Displace ridges = hills();
     ridges.pattern = Pattern::Ridged;

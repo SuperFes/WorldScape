@@ -5,6 +5,7 @@
 #include <ws/terrain/sample.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -25,37 +26,55 @@ struct FieldSample {
 // left out. Operations apply in the order given.
 [[nodiscard]] FieldSample evaluate(std::span<const Operation> ops, const Vec3& p, double spacing);
 
-// Operations made ready to evaluate many points inside one box, such as a chunk's samples: what
-// each operation needs from the region is worked out once. Gives exactly what evaluate() gives
-// at every point in the box.
-class Evaluator {
-public:
-    Evaluator(std::span<const Operation> ops, const Box& region);
-
-    [[nodiscard]] FieldSample operator()(const Vec3& p, double spacing) const;
-
-    // What an uplift needs from the region: either the loop is too far from all of it to ease
-    // anywhere, so each point is inside or not as the region's centre is, or the edges that can
-    // be nearest to some point in it.
-    struct UpliftRegion {
-        bool settled = false;
-        bool inside = false;
-        std::vector<std::uint32_t> edges;
-    };
-
-private:
-    std::vector<Operation> ops_;
-    // One per operation; empty for those that need nothing from the region.
-    std::vector<std::optional<UpliftRegion>> regions_;
-};
-
-// What evaluate() can give anywhere in the box at any spacing: the distance range, and the
+// What evaluate() can give anywhere in a box at any spacing: the distance range, and the
 // material when it is certainly the same throughout.
 struct FieldBound {
     Interval distance;
     std::optional<terrain::MaterialId> material;
 };
 
+// Operations made ready to evaluate many points inside one box, such as a chunk's samples: what
+// each operation needs from the region is worked out once, and operations that cannot change
+// anything there are left out. Gives exactly what evaluate() gives at every point in the box.
+class Evaluator {
+public:
+    Evaluator(std::span<const Operation> ops, const Box& region);
+
+    // The same operations made ready for a box inside this one's region, reconsidering only what
+    // this region left open: far cheaper than starting from the operations again.
+    [[nodiscard]] Evaluator within(const Box& part) const;
+
+    [[nodiscard]] FieldSample operator()(const Vec3& p, double spacing) const;
+
+    // What operator() can give anywhere in the region at any spacing.
+    [[nodiscard]] FieldBound bound() const;
+
+    // What an uplift needs from the region: either the loop's easing reaches none of it, so the
+    // whole region is inside the loop (regions wholly outside leave the uplift out), or the edges
+    // that can be nearest to some point in it.
+    struct UpliftRegion {
+        bool settled = false;
+        std::vector<std::uint32_t> edges;
+    };
+
+private:
+    struct Active {
+        std::uint32_t op = 0;
+        // Only for uplifts.
+        UpliftRegion uplift;
+    };
+
+    Evaluator(std::shared_ptr<const std::vector<Operation>> ops, const Box& region);
+
+    std::shared_ptr<const std::vector<Operation>> ops_;
+    Box region_;
+    std::vector<Active> active_;
+};
+
 [[nodiscard]] FieldBound bound(std::span<const Operation> ops, const Box& box);
+
+// How far the operation can move the field's values anywhere in the box: at most reach(), and
+// nothing for an uplift whose loop leaves the whole box outside it.
+[[nodiscard]] double reach_within(const Operation& op, const Box& box);
 
 } // namespace ws::model
