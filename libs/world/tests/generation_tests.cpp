@@ -34,7 +34,8 @@ GenerationSettings sized(double radius_m, double relief_m) {
     return {.radius_m = radius_m,
             .relief_m = relief_m,
             .tectonics = test::quick_tectonics(),
-            .climate = test::quick_climate()};
+            .climate = test::quick_climate(),
+            .rivers = test::quick_rivers()};
 }
 
 ws::terrain_store::TerrainStore store(std::uint64_t seed = 9) {
@@ -109,23 +110,40 @@ TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to th
     }
     // The finest layer reaches down to the leaf size: 125 m halves eight times above 0.25 m.
     CHECK(std::get<model::Displace>(ops[i + 1]).octaves == 9);
-    const std::size_t first_coat = i + 2;
+    // Then the valleys rivers cut.
+    std::size_t first_coat = i + 2;
+    for (; std::holds_alternative<model::Valley>(ops[first_coat]); ++first_coat) {
+        CHECK(model::is_valid(ops[first_coat]));
+        CHECK(std::get<model::Valley>(ops[first_coat]).reference_radius == 12500.0);
+    }
+    const std::size_t valleys = first_coat - (i + 2);
+    CHECK(valleys > 0);
     REQUIRE(first_coat < ops.size());
-    // The first coat covers everything; the rest each paint one region of a biome.
+    // The first coat covers everything; the rest each paint one region of a biome; then the
+    // rivers' beds, one along each valley.
     CHECK(std::get<model::SurfacePaint>(ops[first_coat]).loop == nullptr);
+    CHECK(std::get<model::SurfacePaint>(ops[first_coat]).course == nullptr);
+    std::size_t beds = 0;
     for (std::size_t c = first_coat; c < ops.size(); ++c) {
         const auto& coat = std::get<model::SurfacePaint>(ops[c]);
         CHECK(coat.depth == 2.0);
         CHECK(describe_material(coat.material).has_value());
         CHECK(model::is_valid(ops[c]));
+        if (coat.course != nullptr) {
+            CHECK(coat.material == riverbed);
+            ++beds;
+        } else {
+            CHECK(beds == 0);
+        }
     }
+    CHECK(beds == valleys);
 
     CHECK(fingerprint(ops) ==
           fingerprint(unwrap(planet_operations(7, sized(12500.0, 1000.0), detail))));
     CHECK(fingerprint(ops) !=
           fingerprint(unwrap(planet_operations(8, sized(12500.0, 1000.0), detail))));
     INFO("fingerprint " << fingerprint(ops));
-    CHECK(fingerprint(ops) == 0x61f42794df79f5a1ULL);
+    CHECK(fingerprint(ops) == 0x27a2cd0a7b0deafaULL);
 
     auto bad = sized(12500.0, 1000.0);
     bad.tectonics.plates = 1;
@@ -146,6 +164,7 @@ TEST_CASE("generation records survive encoding and refuse damage", "[world][gene
     everything.climate.rotation_period_h = 9.0;
     everything.climate.retrograde = true;
     everything.climate.temperature_offset_c = 2.5;
+    everything.rivers = {.cells = 10242, .min_discharge_m3s = 321.5};
     CHECK(unwrap(decode_generation(encode_generation(everything))) == everything);
 
     auto cut = data;
@@ -181,6 +200,9 @@ TEST_CASE("a planet is generated once into its store", "[world][generation]") {
     auto other_climate = small;
     other_climate.climate.axial_tilt_deg = 40.0;
     CHECK(generate(s, other_climate).error().code == ws::ErrorCode::InvalidArgument);
+    auto other_rivers = small;
+    other_rivers.rivers.min_discharge_m3s = 900.0;
+    CHECK(generate(s, other_rivers).error().code == ws::ErrorCode::InvalidArgument);
     CHECK(unwrap(s.latest_edit_sequence()) == latest);
 }
 

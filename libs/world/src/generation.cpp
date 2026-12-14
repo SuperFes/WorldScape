@@ -8,6 +8,7 @@
 #include <ws/dmath/hash.hpp>
 #include <ws/dmath/math.hpp>
 #include <ws/geodesic/grid.hpp>
+#include <ws/hydrology/drainage.hpp>
 #include <ws/model/evaluate.hpp>
 #include <ws/model/ground.hpp>
 #include <ws/spatial/units.hpp>
@@ -33,7 +34,7 @@ log::ChannelId channel() {
 }
 
 constexpr std::string_view record_name = "world.generation";
-constexpr std::uint8_t record_format = 3;
+constexpr std::uint8_t record_format = 4;
 
 bool positive_finite(double v) {
     return std::isfinite(v) && v > 0.0;
@@ -77,28 +78,22 @@ std::vector<model::RampStop> detail_ramp(const GenerationSettings& settings) {
 // every cell the surface crosses show them at every level of detail.
 constexpr double coat_reach_spacings = 2.0;
 
-// The climate read off the ground the operations make, found within `ground_range` of the
-// centre, and its biomes coating the surface.
-Result<Coats> coat_by_biome(std::span<const model::Operation> ops, std::uint64_t seed,
-                            const GenerationSettings& settings, const StoredDetail& detail,
-                            const model::Interval& ground_range) {
-    const auto started = std::chrono::steady_clock::now();
-    auto grid = geodesic::Grid::create(geodesic::Grid::frequency_for_cells(settings.climate.cells));
-    if (!grid) {
-        return std::unexpected{std::move(grid.error())};
-    }
-    const std::size_t n = grid->cell_count();
+// Heights in canonical km above the sea of the ground `ops` make above each cell's centre, read
+// at the detail of the cells, within `ground_range` of the centre.
+std::vector<double> ground_heights_km(std::span<const model::Operation> ops,
+                                      const geodesic::Grid& grid,
+                                      const GenerationSettings& settings,
+                                      const model::Interval& ground_range) {
+    const std::size_t n = grid.cell_count();
     std::vector<dmath::Vec3> directions(n);
     for (geodesic::CellId c = 0; c < n; ++c) {
-        directions[c] = grid->centre(c);
+        directions[c] = grid.centre(c);
     }
-    // The ground as the climate sees it: at the detail of its cells.
-    const double r = settings.radius_m;
     const double cell_m =
         dmath::sqrt(4.0 * std::numbers::pi / static_cast<double>(n)) * settings.radius_m;
     const auto ground = model::ground_radii(ops, directions, ground_range, cell_m);
     const double to_canonical_km = canonical_peak_km / settings.relief_m;
-    const double sea = r + settings.sea_level_m;
+    const double sea = settings.radius_m + settings.sea_level_m;
     std::vector<double> height_km(n);
     for (std::size_t c = 0; c < n; ++c) {
         double radius = ground_range.lo;
@@ -110,6 +105,38 @@ Result<Coats> coat_by_biome(std::span<const model::Operation> ops, std::uint64_t
         }
         height_km[c] = (radius - sea) * to_canonical_km;
     }
+    return height_km;
+}
+
+// How far from the radius coats and beds act: the whole range the ground spans, and as far
+// beyond as the coarsest samples need to show them.
+double coat_band(const GenerationSettings& settings, const StoredDetail& detail,
+                 const model::Interval& ground_range) {
+    const double r = settings.radius_m;
+    return std::max(r - ground_range.lo, ground_range.hi - r) +
+           (coat_reach_spacings * detail.coarsest_spacing_m);
+}
+
+// The climate over a grid's cells, and the biome coats it lays.
+struct ClimateRead {
+    geodesic::Grid grid;
+    std::vector<climate::Climate> climate;
+    Coats coats;
+};
+
+// The climate read off the ground the operations make, found within `ground_range` of the
+// centre, and its biomes coating the surface.
+Result<ClimateRead> coat_by_biome(std::span<const model::Operation> ops, std::uint64_t seed,
+                                  const GenerationSettings& settings, const StoredDetail& detail,
+                                  const model::Interval& ground_range) {
+    const auto started = std::chrono::steady_clock::now();
+    auto grid = geodesic::Grid::create(geodesic::Grid::frequency_for_cells(settings.climate.cells));
+    if (!grid) {
+        return std::unexpected{std::move(grid.error())};
+    }
+    const std::size_t n = grid->cell_count();
+    // The ground as the climate sees it: at the detail of its cells.
+    const std::vector<double> height_km = ground_heights_km(ops, *grid, settings, ground_range);
     const double ground_s = seconds_since(started);
     const auto climate = climate::simulate(*grid, height_km, settings.climate);
     std::vector<climate::Classified> cells(n);
@@ -119,9 +146,8 @@ Result<Coats> coat_by_biome(std::span<const model::Operation> ops, std::uint64_t
         ++share.at(static_cast<std::size_t>(cells[c].biome));
     }
     Coats coats = biome_coats(*grid, cells,
-                              {.radius_m = r,
-                               .band_m = std::max(r - ground_range.lo, ground_range.hi - r) +
-                                         (coat_reach_spacings * detail.coarsest_spacing_m),
+                              {.radius_m = settings.radius_m,
+                               .band_m = coat_band(settings, detail, ground_range),
                                .depth_m = settings.soil_depth_m,
                                .leaf_size_m = detail.leaf_size_m,
                                .seed = seed});
@@ -139,7 +165,43 @@ Result<Coats> coat_by_biome(std::span<const model::Operation> ops, std::uint64_t
               "vertices in {:.1f} s ({} dropped); {}",
               n, ground_s, coats.regions, coats.vertices, seconds_since(started), coats.dropped,
               shares);
-    return coats;
+    return ClimateRead{.grid = std::move(*grid), .climate = climate, .coats = std::move(coats)};
+}
+
+// The valleys the rivers cut through the ground `relief` makes before detail is added, and the
+// beds they run over, draining rain from the climate's cells.
+Result<RiverValleys> carve_rivers(std::span<const model::Operation> relief, std::uint64_t seed,
+                                  const GenerationSettings& settings, const StoredDetail& detail,
+                                  const model::Interval& ground_range, const ClimateRead& read) {
+    const auto started = std::chrono::steady_clock::now();
+    auto grid = geodesic::Grid::create(geodesic::Grid::frequency_for_cells(settings.rivers.cells));
+    if (!grid) {
+        return std::unexpected{std::move(grid.error())};
+    }
+    const std::vector<double> height_km = ground_heights_km(relief, *grid, settings, ground_range);
+    const double ground_s = seconds_since(started);
+    std::vector<double> runoff(grid->cell_count());
+    for (geodesic::CellId c = 0; c < grid->cell_count(); ++c) {
+        const climate::Climate& here = read.climate[read.grid.nearest(grid->centre(c))];
+        runoff[c] = hydrology::runoff_mm(here.precipitation_mm, here.mean_c);
+    }
+    RiverValleys valleys = river_valleys(
+        {.grid = &*grid, .height_km = height_km, .runoff_mm = runoff}, settings.rivers,
+        {.radius_m = settings.radius_m,
+         .sea_level_m = settings.sea_level_m,
+         .metres_per_km = settings.relief_m / canonical_peak_km,
+         .detail_amplitude_m = (hills_reliefs + fine_reliefs) * settings.relief_m,
+         .detail_ramp = detail_ramp(settings),
+         .bed_material = riverbed,
+         .bed_depth_m = settings.soil_depth_m,
+         .band_m = coat_band(settings, detail, ground_range),
+         .leaf_size_m = detail.leaf_size_m,
+         .seed = dmath::derive(seed, "world.rivers")});
+    log::info(channel(),
+              "rivers on {} cells: ground read in {:.1f} s, {} valleys of {} vertices in {:.1f} s",
+              grid->cell_count(), ground_s, valleys.valleys.size(), valleys.vertices,
+              seconds_since(started));
+    return valleys;
 }
 
 } // namespace
@@ -149,11 +211,13 @@ std::string describe(const GenerationSettings& s) {
     const climate::Settings& c = s.climate;
     return std::format("radius {} m, relief {} m, sea level {} m, soil {} m; tectonics on {} "
                        "cells, {} plates, {} continental, {} Myr at up to {} deg/Myr, rifts every "
-                       "{} Myr; climate on {} cells, tilt {} deg, day {} h{}, {:+} C",
+                       "{} Myr; climate on {} cells, tilt {} deg, day {} h{}, {:+} C; rivers on {} "
+                       "cells from {} m3/s",
                        s.radius_m, s.relief_m, s.sea_level_m, s.soil_depth_m, t.cells, t.plates,
                        t.continental_fraction, t.duration_myr, t.max_speed_deg_per_myr,
                        t.rift_interval_myr, c.cells, c.axial_tilt_deg, c.rotation_period_h,
-                       c.retrograde ? " retrograde" : "", c.temperature_offset_c);
+                       c.retrograde ? " retrograde" : "", c.temperature_offset_c, s.rivers.cells,
+                       s.rivers.min_discharge_m3s);
 }
 
 Status validate(const GenerationSettings& settings) {
@@ -178,6 +242,9 @@ Status validate(const GenerationSettings& settings) {
     }
     if (auto plates = tectonics::validate(settings.tectonics); !plates) {
         return plates;
+    }
+    if (auto rivers = validate(settings.rivers); !rivers) {
+        return rivers;
     }
     return climate::validate(settings.climate);
 }
@@ -236,13 +303,21 @@ Result<std::vector<model::Operation>> planet_operations(std::uint64_t seed,
     ops.emplace_back(layer("world.detail.fine", fine, fine_reliefs * settings.relief_m,
                            detail::octaves_to_leaf(fine, leaf_size_m)));
     const double layers = (hills_reliefs + fine_reliefs) * settings.relief_m;
-    auto coats =
-        coat_by_biome(ops, seed, settings, detail,
-                      {.lo = r + relief.lowest_m - layers, .hi = r + relief.highest_m + layers});
-    if (!coats) {
-        return std::unexpected{std::move(coats.error())};
+    const model::Interval ground_range{.lo = r + relief.lowest_m - layers,
+                                       .hi = r + relief.highest_m + layers};
+    auto read = coat_by_biome(ops, seed, settings, detail, ground_range);
+    if (!read) {
+        return std::unexpected{std::move(read.error())};
     }
-    ops.insert(ops.end(), coats->paints.begin(), coats->paints.end());
+    // Rivers follow the sculpted relief, before detail roughens it.
+    const auto sculpted = std::span<const model::Operation>{ops}.first(1 + relief.uplifts.size());
+    auto rivers = carve_rivers(sculpted, seed, settings, detail, ground_range, *read);
+    if (!rivers) {
+        return std::unexpected{std::move(rivers.error())};
+    }
+    ops.insert(ops.end(), rivers->valleys.begin(), rivers->valleys.end());
+    ops.insert(ops.end(), read->coats.paints.begin(), read->coats.paints.end());
+    ops.insert(ops.end(), rivers->beds.begin(), rivers->beds.end());
     return ops;
 }
 
@@ -269,6 +344,8 @@ std::vector<std::byte> encode_generation(const GenerationSettings& settings) {
     for (const double v : {c.axial_tilt_deg, c.rotation_period_h, c.temperature_offset_c}) {
         w.write(std::bit_cast<std::uint64_t>(v));
     }
+    w.write(settings.rivers.cells);
+    w.write(std::bit_cast<std::uint64_t>(settings.rivers.min_discharge_m3s));
     return std::move(w).take();
 }
 
@@ -302,9 +379,11 @@ Result<GenerationSettings> decode_generation(std::span<const std::byte> data) {
     const auto tilt = r.read<std::uint64_t>();
     const auto period = r.read<std::uint64_t>();
     const auto offset = r.read<std::uint64_t>();
+    const auto river_cells = r.read<std::uint64_t>();
+    const auto river_discharge = r.read<std::uint64_t>();
     if (!model || !radius || !relief || !cells || !plates || !fraction || !duration || !speed ||
         !rift || !climate_model || !sea || !soil || !climate_cells || !retrograde || !tilt ||
-        !period || !offset) {
+        !period || !offset || !river_cells || !river_discharge) {
         return make_error(ErrorCode::Parse, "generation record is cut short");
     }
     if (*model != tectonics::model_version) {
@@ -341,6 +420,8 @@ Result<GenerationSettings> decode_generation(std::span<const std::byte> data) {
     settings.climate.axial_tilt_deg = std::bit_cast<double>(*tilt);
     settings.climate.rotation_period_h = std::bit_cast<double>(*period);
     settings.climate.temperature_offset_c = std::bit_cast<double>(*offset);
+    settings.rivers.cells = *river_cells;
+    settings.rivers.min_discharge_m3s = std::bit_cast<double>(*river_discharge);
     if (!validate(settings)) {
         return make_error(ErrorCode::Corrupt, "generation record holds impossible settings");
     }

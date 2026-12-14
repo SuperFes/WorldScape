@@ -22,11 +22,17 @@ constexpr climate::Settings quick_climate() {
     return s;
 }
 
+// Rivers drained over a grid coarse enough to run in a test.
+constexpr RiverSettings quick_rivers() {
+    return {.cells = 642, .min_discharge_m3s = 2000.0};
+}
+
 constexpr GenerationSettings small_planet() {
     return {.radius_m = 1000.0,
             .relief_m = 80.0,
             .tectonics = quick_tectonics(),
-            .climate = quick_climate()};
+            .climate = quick_climate(),
+            .rivers = quick_rivers()};
 }
 
 } // namespace ws::world::test

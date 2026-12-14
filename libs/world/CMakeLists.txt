@@ -8,11 +8,13 @@ ws_add_library(world
         src/materials.cpp
         src/operation_cache.cpp
         src/relief.cpp
+        src/rivers.cpp
     DEPENDS
         ws::climate
         ws::core
         ws::dmath
         ws::geodesic
+        ws::hydrology
         ws::image
         ws::model
         ws::spatial
@@ -27,4 +29,5 @@ ws_add_tests(world
     tests/history_tests.cpp
     tests/map_tests.cpp
     tests/operation_cache_tests.cpp
-    tests/relief_tests.cpp)
+    tests/relief_tests.cpp
+    tests/rivers_tests.cpp)

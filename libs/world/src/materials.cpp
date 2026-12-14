@@ -29,6 +29,9 @@ std::optional<MaterialInfo> describe_material(terrain::MaterialId material) {
     if (material == bedrock) {
         return MaterialInfo{.name = "bedrock", .colour = {.r = 130, .g = 124, .b = 118}};
     }
+    if (material == riverbed) {
+        return MaterialInfo{.name = "riverbed", .colour = {.r = 52, .g = 108, .b = 178}};
+    }
     const auto first = surface_material(climate::Biome::IceSheet);
     if (material < first) {
         return std::nullopt;

@@ -7,6 +7,7 @@
 #include <ws/terrain/sample.hpp>
 #include <ws/terrain_store/terrain_store.hpp>
 #include <ws/world/materials.hpp>
+#include <ws/world/rivers.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -19,7 +20,7 @@ namespace ws::world {
 inline constexpr std::uint64_t generation_author = 0;
 
 // Bumped whenever the same settings would generate different operations.
-inline constexpr std::uint32_t generator_version = 8;
+inline constexpr std::uint32_t generator_version = 9;
 
 // What a planet is generated from, besides the seed and leaf size its store already holds. Sizes
 // of features follow from the radius; heights from the relief, the metres a tall mountain rises.
@@ -35,6 +36,8 @@ struct GenerationSettings {
     double soil_depth_m = 2.0;
     // The climate worked out over the sculpted landforms, deciding each region's biome.
     climate::Settings climate;
+    // Rivers drained from that climate's rain, cutting their valleys.
+    RiverSettings rivers;
 
     friend bool operator==(const GenerationSettings&, const GenerationSettings&) = default;
 };
@@ -44,12 +47,13 @@ struct GenerationSettings {
 
 // InvalidArgument unless the radius and relief are finite and positive, with the relief below the
 // radius, the sea level within twice the relief of the radius, the soil depth finite and not
-// negative, and the tectonic and climate settings valid.
+// negative, and the tectonic, climate and river settings valid.
 [[nodiscard]] Status validate(const GenerationSettings& settings);
 
 // The planet's first form: plate tectonics run on the planet's seed, its relief sculpted as
 // uplifts on a sphere of bedrock, and displacement adding detail from hills down to the leaf
-// size; then the climate read off that ground, and its biomes coating the surface.
+// size; then the climate read off that ground, the valleys its rivers cut, its biomes coating
+// the surface and the rivers' beds.
 // InvalidArgument for settings that fail validate().
 // The detail a planet's store holds: the leaf size, its finest, and the sample spacing of its
 // coarsest chunks.

@@ -45,3 +45,9 @@ axial_tilt_deg = 23.44
 rotation_period_h = 24       # faster rotation makes more wind and rain belts
 retrograde = false
 temperature_offset_c = 0
+
+# Rivers drained from the climate's rain, cutting valleys from their sources to the sea; Earth-like
+# units at any planet size.
+[modules.world.rivers]
+cells = 163842               # resolution; cost grows with this, never with radius
+min_discharge_m3s = 150      # smallest stream kept as a river; lower makes more rivers

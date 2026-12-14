@@ -17,6 +17,9 @@ inline constexpr terrain::MaterialId bedrock = 1;
 [[nodiscard]] constexpr terrain::MaterialId surface_material(climate::Biome biome) noexcept {
     return static_cast<terrain::MaterialId>(2 + static_cast<std::size_t>(biome));
 }
+// The sand and gravel rivers run over; maps draw it as the water flowing over it.
+inline constexpr terrain::MaterialId riverbed =
+    static_cast<terrain::MaterialId>(2 + climate::biome_count);
 
 struct MaterialInfo {
     std::string_view name;

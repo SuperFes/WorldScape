@@ -17,9 +17,9 @@ namespace ws::world_module {
 
 namespace {
 
-constexpr std::array<std::string_view, 12> known_keys{
-    "file",        "seed",         "radius_m",  "headroom_m", "leaf_size_m", "relief_m",
-    "sea_level_m", "soil_depth_m", "map_width", "threads",    "tectonics",   "climate"};
+constexpr std::array<std::string_view, 13> known_keys{
+    "file",         "seed",      "radius_m", "headroom_m", "leaf_size_m", "relief_m", "sea_level_m",
+    "soil_depth_m", "map_width", "threads",  "tectonics",  "climate",     "rivers"};
 
 constexpr std::array<std::string_view, 6> tectonics_keys{"cells",
                                                          "plates",
@@ -30,6 +30,8 @@ constexpr std::array<std::string_view, 6> tectonics_keys{"cells",
 
 constexpr std::array<std::string_view, 5> climate_keys{
     "cells", "axial_tilt_deg", "rotation_period_h", "retrograde", "temperature_offset_c"};
+
+constexpr std::array<std::string_view, 2> river_keys{"cells", "min_discharge_m3s"};
 
 // Reads settings in turn and keeps the first failure, so a section is checked once at the end.
 class Settings {
@@ -173,6 +175,33 @@ Result<climate::Settings> read_climate(const Config& section) {
     return out;
 }
 
+// The [rivers] table; anything left out keeps the defaults.
+Result<world::RiverSettings> read_rivers(const Config& section) {
+    auto table = section.section_or_empty("rivers");
+    if (!table) {
+        return std::unexpected{std::move(table.error())};
+    }
+    if (auto known = table->check_keys(river_keys); !known) {
+        return std::unexpected{std::move(known.error())};
+    }
+    const world::RiverSettings defaults;
+    Settings read{*table};
+    const auto cells =
+        read.get_or<std::int64_t>("cells", static_cast<std::int64_t>(defaults.cells));
+    world::RiverSettings out = defaults;
+    out.min_discharge_m3s = read.get_or<double>("min_discharge_m3s", defaults.min_discharge_m3s);
+    if (auto status = read.status(); !status) {
+        return std::unexpected{std::move(status.error())};
+    }
+    if (cells < 0) {
+        return make_error(
+            ErrorCode::InvalidArgument,
+            std::format("{}: '{}.cells' must not be negative", table->source(), table->prefix()));
+    }
+    out.cells = static_cast<std::uint64_t>(cells);
+    return out;
+}
+
 } // namespace
 
 Result<WorldConfig> read_world_config(const Config& section, const engine::ModulePaths& paths) {
@@ -201,6 +230,10 @@ Result<WorldConfig> read_world_config(const Config& section, const engine::Modul
     if (!climate) {
         return std::unexpected{std::move(climate.error())};
     }
+    auto rivers = read_rivers(section);
+    if (!rivers) {
+        return std::unexpected{std::move(rivers.error())};
+    }
     if (seed < 0) {
         return make_error(
             ErrorCode::InvalidArgument,
@@ -228,7 +261,8 @@ Result<WorldConfig> read_world_config(const Config& section, const engine::Modul
                        .tectonics = *plates,
                        .sea_level_m = sea,
                        .soil_depth_m = soil,
-                       .climate = *climate},
+                       .climate = *climate,
+                       .rivers = *rivers},
         .map_width = static_cast<std::uint32_t>(map_width),
         .threads = static_cast<unsigned>(threads),
     };
