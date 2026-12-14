@@ -28,6 +28,13 @@ using Contour = std::vector<ContourPoint>;
 [[nodiscard]] std::vector<Contour> contours(const Grid& grid, std::span<const double> values,
                                             double level);
 
+// The contour smoothed along its length: each point moved to the Gaussian-weighted mean of the
+// points within three `sigma` radians of it along the line, its slope likewise. Wiggles much
+// shorter than `sigma`, such as the zigzag a line takes between a grid's cells, are smoothed
+// away; bends much longer keep their shape. Same points in the same order; three or fewer, or a
+// `sigma` that is not positive, are returned unchanged.
+[[nodiscard]] Contour smoothed(const Contour& contour, double sigma);
+
 // The points of a closed contour to keep so none left out is farther than `tolerance` radians
 // from the arc between the kept points either side of it (Douglas-Peucker on the sphere), in
 // order. Contours of three points or fewer are kept whole.

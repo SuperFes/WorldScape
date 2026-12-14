@@ -130,3 +130,60 @@ TEST_CASE("simplified contours stay within tolerance of what they leave out",
         }
     }
 }
+
+TEST_CASE("smoothing takes out a zigzag and keeps the line's course", "[geodesic][contours]") {
+    // A ring around the pole zigzagging in and out every point, as a line between cells does.
+    constexpr std::size_t n = 200;
+    constexpr double ring = 0.5;
+    constexpr double zig = 0.004;
+    Contour line;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double around = 2.0 * std::numbers::pi * static_cast<double>(i) / n;
+        const double polar = ring + (i % 2 == 0 ? zig : -zig);
+        line.push_back({.direction = {.x = std::sin(polar) * std::cos(around),
+                                      .y = std::sin(polar) * std::sin(around),
+                                      .z = std::cos(polar)},
+                        .slope = i % 2 == 0 ? 1.0 : 3.0});
+    }
+    const double spacing = 2.0 * std::numbers::pi * std::sin(ring) / n;
+    const Contour smooth = smoothed(line, 2.0 * spacing);
+    REQUIRE(smooth.size() == n);
+    const Vec3 pole{.z = 1.0};
+    double mean = 0.0;
+    for (const ContourPoint& p : smooth) {
+        mean += angle(p.direction, pole) / n;
+    }
+    // Smoothing draws a bend in a little, by far less than the zigzag, and evenly all round.
+    CHECK(mean < ring);
+    CHECK(ring - mean < 0.5 * zig);
+    for (const ContourPoint& p : smooth) {
+        CHECK(std::abs(angle(p.direction, pole) - mean) < 0.02 * zig);
+        CHECK(p.slope == Catch::Approx(2.0).epsilon(0.05));
+        CHECK(ws::dmath::length(p.direction) == Catch::Approx(1.0));
+    }
+    // Points keep their order around the ring.
+    CHECK(turning(smooth) > 0.0);
+
+    // A line too short to smooth, or no smoothing asked for, is left alone.
+    const Contour three{line[0], line[1], line[2]};
+    CHECK(smoothed(three, spacing).size() == 3);
+    CHECK(smoothed(three, spacing)[1].direction == line[1].direction);
+    CHECK(smoothed(line, 0.0)[7].direction == line[7].direction);
+}
+
+TEST_CASE("smoothing a small loop never counts a point twice", "[geodesic][contours]") {
+    // Four points: each point's neighbours either way are found once, so the square's corners
+    // all move the same distance towards its middle.
+    const double s = 0.01;
+    const Contour square{{.direction = ws::dmath::normalized({.x = s, .y = s, .z = 1.0})},
+                         {.direction = ws::dmath::normalized({.x = -s, .y = s, .z = 1.0})},
+                         {.direction = ws::dmath::normalized({.x = -s, .y = -s, .z = 1.0})},
+                         {.direction = ws::dmath::normalized({.x = s, .y = -s, .z = 1.0})}};
+    const Contour smooth = smoothed(square, 1.0);
+    const Vec3 pole{.z = 1.0};
+    const double first = angle(smooth[0].direction, pole);
+    CHECK(first < angle(square[0].direction, pole));
+    for (const ContourPoint& p : smooth) {
+        CHECK(angle(p.direction, pole) == Catch::Approx(first).epsilon(1e-9));
+    }
+}

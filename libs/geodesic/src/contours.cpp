@@ -198,6 +198,57 @@ std::vector<Contour> contours(const Grid& grid, std::span<const double> values, 
     return out;
 }
 
+Contour smoothed(const Contour& contour, double sigma) {
+    const std::size_t n = contour.size();
+    if (n <= 3 || !(sigma > 0.0)) {
+        return contour;
+    }
+    const auto angle = [](const Vec3& a, const Vec3& b) {
+        return dmath::atan2(dmath::length(dmath::cross(a, b)), dmath::dot(a, b));
+    };
+    // Distance along the line from the first point to each, and around it whole.
+    std::vector<double> along(n + 1, 0.0);
+    for (std::size_t i = 0; i < n; ++i) {
+        along[i + 1] = along[i] + angle(contour[i].direction, contour[(i + 1) % n].direction);
+    }
+    const double around = along[n];
+    const double reach = std::min(3.0 * sigma, 0.5 * around);
+    const double spread = 2.0 * sigma * sigma;
+    Contour out;
+    out.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        Vec3 sum = contour[i].direction;
+        double slope = contour[i].slope;
+        double weights = 1.0;
+        const auto add = [&](std::size_t j, double d) {
+            const double w = dmath::exp(-(d * d) / spread);
+            sum = sum + (contour[j].direction * w);
+            slope += contour[j].slope * w;
+            weights += w;
+        };
+        // Ahead of the point up to the reach, then behind it, never meeting the points ahead.
+        std::size_t ahead = 1;
+        for (; ahead < n; ++ahead) {
+            const std::size_t j = (i + ahead) % n;
+            const double d = j > i ? along[j] - along[i] : around - along[i] + along[j];
+            if (d > reach) {
+                break;
+            }
+            add(j, d);
+        }
+        for (std::size_t behind = 1; behind + ahead < n + 1; ++behind) {
+            const std::size_t j = (i + n - behind) % n;
+            const double d = j < i ? along[i] - along[j] : around - along[j] + along[i];
+            if (d >= reach) {
+                break;
+            }
+            add(j, d);
+        }
+        out.push_back({.direction = dmath::normalized(sum), .slope = slope / weights});
+    }
+    return out;
+}
+
 std::vector<std::size_t> simplify(const Contour& contour, double tolerance) {
     const std::size_t n = contour.size();
     std::vector<std::size_t> kept;

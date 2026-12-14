@@ -36,7 +36,12 @@ constexpr double interval_share = 0.25;
 // Where the sculpted levels stray from the simulation, by up to this many contour intervals.
 constexpr double stray_intervals = 2.0;
 
-// Simplification tolerances tried: a quarter of a cell, halved this many times.
+// Contours are smoothed along their length over this many cells, taking out the zigzag a line
+// between cells takes while keeping every bend the simulation resolves.
+constexpr double smoothing_cells = 0.6;
+// Simplification tolerances tried: this share of a cell, halved this many times, close enough
+// that smoothed curves stay curves.
+constexpr double tolerance_cells = 1.0 / 16.0;
 constexpr int tolerance_halvings = 4;
 
 struct Level {
@@ -61,12 +66,10 @@ Result<model::SurfaceLoop> loop_through(const geodesic::Contour& contour,
     return model::SurfaceLoop::create(std::move(vertices));
 }
 
-// The contour as an uplift's outline, simplified as far as it stays a loop that does not cross
-// itself; the whole contour, which never does, when no simplification keeps it so. Nothing when
-// even that is no valid loop, as for one too small to tell its points apart.
-std::optional<model::SurfaceLoop> outline(const geodesic::Contour& contour, double span_km,
-                                          double cell_angle, double radius_m) {
-    double tolerance = 0.25 * cell_angle;
+// The contour as a loop, simplified as far as it stays one that does not cross itself, or whole.
+std::optional<model::SurfaceLoop> simplest_loop(const geodesic::Contour& contour, double span_km,
+                                                double cell_angle, double radius_m) {
+    double tolerance = tolerance_cells * cell_angle;
     for (int halvings = 0; halvings <= tolerance_halvings; ++halvings) {
         if (auto loop = loop_through(contour, geodesic::simplify(contour, tolerance), span_km,
                                      cell_angle, radius_m)) {
@@ -84,6 +87,19 @@ std::optional<model::SurfaceLoop> outline(const geodesic::Contour& contour, doub
     return std::nullopt;
 }
 
+// The contour as an uplift's outline: smoothed, or as traced where smoothing would make it cross
+// itself, as across a neck narrower than the smoothing. Nothing when even that is no valid loop,
+// as for one too small to tell its points apart.
+std::optional<model::SurfaceLoop> outline(const geodesic::Contour& contour, double span_km,
+                                          double cell_angle, double radius_m, Relief& relief) {
+    if (auto loop = simplest_loop(geodesic::smoothed(contour, smoothing_cells * cell_angle),
+                                  span_km, cell_angle, radius_m)) {
+        return loop;
+    }
+    ++relief.unsmoothed_loops;
+    return simplest_loop(contour, span_km, cell_angle, radius_m);
+}
+
 model::SurfaceLoop reversed(const model::SurfaceLoop& loop) {
     std::vector<model::SurfaceLoop::Vertex> v(loop.vertices().rbegin(), loop.vertices().rend());
     auto flipped = model::SurfaceLoop::create(std::move(v));
@@ -98,7 +114,7 @@ Level sculpt_level(const geodesic::Grid& grid, std::span<const double> elevation
                    double band_m, Relief& relief) {
     Level found;
     for (const geodesic::Contour& contour : geodesic::contours(grid, elevation, level)) {
-        auto loop = outline(contour, 2.0 * height_km, cell_angle, radius_m);
+        auto loop = outline(contour, 2.0 * height_km, cell_angle, radius_m, relief);
         if (!loop) {
             ++relief.dropped_loops;
             continue;
@@ -137,13 +153,21 @@ Residue residue_at(const geodesic::Grid& grid, std::span<const double> elevation
                    const Level& found, std::size_t step) {
     Residue r;
     for (geodesic::CellId c = 0; c < grid.cell_count(); c += static_cast<geodesic::CellId>(step)) {
+        // The simulation places a contour no closer than a cell, so only cells with every
+        // neighbour on their side of it say which side the outlines should put them.
+        const bool above = elevation[c] >= level;
+        if (!std::ranges::all_of(grid.neighbours(c), [&](geodesic::CellId n) {
+                return (elevation[n] >= level) == above;
+            })) {
+            continue;
+        }
         int covered = 0;
         for (std::size_t i = 0; i < found.uplifts.size(); ++i) {
             if (found.uplifts[i].loop->nearest(grid.centre(c)).signed_angle < 0.0) {
                 covered += found.signs[i];
             }
         }
-        r.values.push_back((elevation[c] >= level ? 1 : 0) - covered);
+        r.values.push_back((above ? 1 : 0) - covered);
     }
     return r;
 }
@@ -216,7 +240,7 @@ Relief sculpted_relief(const geodesic::Grid& grid, std::span<const double> eleva
         Level found = sculpt_level(grid, elevation, levels[k], height_km, cell_angle, radius_m,
                                    metres_per_km, relief_m, relief);
         const Residue residue = residue_at(grid, elevation, levels[k], found, step);
-        const int constant = residue.most_common();
+        const int constant = residue.values.empty() ? 0 : residue.most_common();
         floor_km += static_cast<double>(constant) * height_km;
         agree += static_cast<std::size_t>(std::ranges::count(residue.values, constant));
         checked += residue.values.size();
@@ -232,9 +256,9 @@ Relief sculpted_relief(const geodesic::Grid& grid, std::span<const double> eleva
     relief.highest_m = (highest + straying) * metres_per_km;
     log::info(channel(),
               "relief from {:.2f} to {:.2f} km: {} levels, {} uplifts of {} vertices, {} loops "
-              "dropped, {:.4f} of checked cells faithful",
+              "dropped, {} left unsmoothed, {:.4f} of checked cells faithful",
               lowest, highest, relief.levels, relief.uplifts.size(), relief.vertices,
-              relief.dropped_loops, relief.fidelity);
+              relief.dropped_loops, relief.unsmoothed_loops, relief.fidelity);
     return relief;
 }
 
