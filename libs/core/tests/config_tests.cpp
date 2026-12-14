@@ -1,4 +1,5 @@
 #include <ws/core/config.hpp>
+
 #include <ws/core/log_config.hpp>
 
 #include <catch2/catch_test_macros.hpp>

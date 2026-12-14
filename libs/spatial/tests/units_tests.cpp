@@ -1,4 +1,5 @@
 #include <ws/spatial/units.hpp>
+
 #include <ws/testing/unwrap.hpp>
 
 #include <catch2/catch_test_macros.hpp>

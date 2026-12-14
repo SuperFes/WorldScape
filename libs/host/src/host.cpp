@@ -1,10 +1,11 @@
+#include <ws/host/host.hpp>
+
 #include <ws/core/config.hpp>
 #include <ws/core/crash.hpp>
 #include <ws/core/log_config.hpp>
 #include <ws/core/log_sinks.hpp>
 #include <ws/core/report.hpp>
 #include <ws/engine/module_host.hpp>
-#include <ws/host/host.hpp>
 
 #include <format>
 #include <memory>

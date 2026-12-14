@@ -1,4 +1,5 @@
 #include <ws/core/crash.hpp>
+
 #include <ws/core/unsafe.hpp>
 
 #include <array>

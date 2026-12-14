@@ -17,6 +17,9 @@ NamespaceIndentation: None
 FixNamespaceComments: true
 SortIncludes: CaseSensitive
 IncludeBlocks: Regroup
+# A source or test file keeps its own header first: foo.cpp and foo_tests.cpp lead with foo.hpp.
+MainIncludeChar: Any
+IncludeIsMainRegex: "(_tests)?$"
 IncludeCategories:
   - Regex: '^"'
     Priority: 1

@@ -1,4 +1,5 @@
 #include <ws/core/assert.hpp>
+
 #include <ws/core/log.hpp>
 
 #include <atomic>

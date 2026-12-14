@@ -1,4 +1,5 @@
 #include <ws/core/log_config.hpp>
+
 #include <ws/core/log_sinks.hpp>
 
 #include <algorithm>

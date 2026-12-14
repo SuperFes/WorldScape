@@ -1,5 +1,6 @@
-#include <ws/core/config.hpp>
 #include <ws/host/host.hpp>
+
+#include <ws/core/config.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
