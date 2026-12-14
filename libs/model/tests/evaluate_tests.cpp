@@ -347,6 +347,27 @@ TEST_CASE("uplifts raise the ground inside their loop and ease across its width"
     CHECK(evaluate(raised, Vec3{.z = radius + 20.0}, 0.0).material == rock);
 }
 
+TEST_CASE("uplifts stacked half a width apart build an even incline", "[model][evaluate]") {
+    // Rings 20 m apart, each 10 m high and easing over 40 m: a cone rising 0.5 m per metre.
+    std::vector<Operation> ops{planet()};
+    for (int k = 0; k < 6; ++k) {
+        ops.emplace_back(Uplift{.loop = test::ring({.z = 1.0}, 0.05 + (0.02 * k), 512, 40.0),
+                                .height = 10.0,
+                                .reference_radius = radius,
+                                .band = 80.0});
+    }
+    const std::vector<Operation> flat{planet()};
+    const auto height_at = [&](double angle) {
+        const Vec3 p = at_radius({.x = ws::dmath::sin(angle), .z = ws::dmath::cos(angle)}, radius);
+        return evaluate(flat, p, 0.0).distance - evaluate(ops, p, 0.0).distance;
+    };
+    // Where every point lies under two overlapping ramps, between the second ring and the fifth.
+    for (int i = 0; i <= 24; ++i) {
+        const double a = 0.07 + (0.0025 * i);
+        CHECK(height_at(a) == Approx(60.0 - (500.0 * (a - 0.04))).margin(0.01));
+    }
+}
+
 TEST_CASE("a prepared region evaluates exactly like each point", "[model][evaluate]") {
     const std::vector<Operation> ops{
         planet(),

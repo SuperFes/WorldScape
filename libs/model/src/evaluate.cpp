@@ -60,6 +60,12 @@ double smoothstep(double t) noexcept {
     return t * t * (3.0 - (2.0 * t));
 }
 
+// Rises from 0 to 1 with a slope that climbs straight to its peak midway and falls straight back,
+// so ramps overlapping by half their width add up to an even incline.
+double incline(double t) noexcept {
+    return t < 0.5 ? 2.0 * t * t : 1.0 - (2.0 * (1.0 - t) * (1.0 - t));
+}
+
 // Uplift weight at `off` metres from the reference radius: full within the band, easing out to
 // nothing over a second band.
 double band_weight_at(const Uplift& o, double off) noexcept {
@@ -213,7 +219,7 @@ double uplift_height(const Uplift& o, const Evaluator::LoopRegion& region, const
         const SurfaceLoop::Nearest n = o.loop->nearest(dmath::normalized(p), region.edges);
         const double t =
             std::clamp(0.5 - ((n.signed_angle * o.reference_radius) / n.width), 0.0, 1.0);
-        ease = smoothstep(t);
+        ease = incline(t);
     }
     return o.height * ease * weight;
 }

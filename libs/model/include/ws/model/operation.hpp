@@ -97,9 +97,10 @@ struct Paint {
 
 // Raises the ground inside a loop on the surface by `height` metres, or lowers it for a negative
 // height, easing in across each vertex's width (metres along the reference sphere) centred on
-// the loop: sculpting a region up or down. It acts fully on ground within `band` metres of the
-// reference radius and fades out over a second band beyond, so ground far above or below is
-// left alone.
+// the loop: sculpting a region up or down. The ease is steepest at the loop and its slope falls
+// off evenly to either side, so uplifts stacked half a width apart build an even incline. It acts
+// fully on ground within `band` metres of the reference radius and fades out over a second band
+// beyond, so ground far above or below is left alone.
 struct Uplift {
     std::shared_ptr<const SurfaceLoop> loop;
     double height = 0.0;
