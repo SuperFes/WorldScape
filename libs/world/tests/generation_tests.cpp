@@ -194,14 +194,15 @@ TEST_CASE("generation refuses a history it did not start", "[world][generation]"
 
 TEST_CASE("the generated planet is solid inside and open above", "[world][generation]") {
     auto s = store();
+    OperationCache cache;
     REQUIRE(generate(s, small));
     const std::uint8_t depth = s.layout().finest_depth();
 
-    const terrain::Chunk deep = unwrap(materialize(s, chunk_at(s, 500.0, depth)));
+    const terrain::Chunk deep = unwrap(materialize(s, cache, chunk_at(s, 500.0, depth)));
     REQUIRE(deep.samples.is_uniform());
     CHECK(deep.samples.uniform_value().material == bedrock);
 
-    const terrain::Chunk sky = unwrap(materialize(s, chunk_at(s, 1150.0, depth)));
+    const terrain::Chunk sky = unwrap(materialize(s, cache, chunk_at(s, 1150.0, depth)));
     REQUIRE(sky.samples.is_uniform());
     CHECK(sky.samples.uniform_value().material == terrain::material_none);
 
@@ -209,7 +210,7 @@ TEST_CASE("the generated planet is solid inside and open above", "[world][genera
     bool surface = false;
     for (int step = -10; step < 10 && !surface; ++step) {
         const double z = 1000.0 + (8.0 * step);
-        surface = !unwrap(materialize(s, chunk_at(s, z, depth))).samples.is_uniform();
+        surface = !unwrap(materialize(s, cache, chunk_at(s, z, depth))).samples.is_uniform();
     }
     CHECK(surface);
 }

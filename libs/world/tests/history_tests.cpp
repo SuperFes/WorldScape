@@ -67,6 +67,7 @@ const Vec3 top{.x = 0, .y = 0, .z = radius};
 
 TEST_CASE("materialized chunks are the history's samples", "[world][history]") {
     auto s = store();
+    OperationCache cache;
     std::vector<model::Operation> all{planet(), hills(), pit(top, 6.0, 2.0),
                                       pit(Vec3{.x = 0, .y = radius, .z = 0}, 30.0)};
     for (const auto& op : all) {
@@ -74,7 +75,7 @@ TEST_CASE("materialized chunks are the history's samples", "[world][history]") {
     }
     for (const std::uint8_t depth : {std::uint8_t{3}, s.layout().finest_depth()}) {
         const auto key = chunk_at(s, top, depth);
-        const terrain::Chunk chunk = unwrap(materialize(s, key));
+        const terrain::Chunk chunk = unwrap(materialize(s, cache, key));
         CHECK(chunk.key == key);
         CHECK(chunk.samples == unwrap(model::sample_chunk(s.layout(), key, all)));
         CHECK(unwrap(s.get_chunk(key)) == chunk);
@@ -83,9 +84,10 @@ TEST_CASE("materialized chunks are the history's samples", "[world][history]") {
 
 TEST_CASE("a current stored chunk is reused, a stale one resampled", "[world][history]") {
     auto s = store();
+    OperationCache cache;
     REQUIRE(record(s, planet(), generator));
     const auto key = chunk_at(s, top, s.layout().finest_depth());
-    const terrain::Chunk first = unwrap(materialize(s, key));
+    const terrain::Chunk first = unwrap(materialize(s, cache, key));
     CHECK(first.stamp ==
           terrain::ChunkStamp{.generator = model::sampler_version, .edit_sequence = 1});
 
@@ -94,15 +96,15 @@ TEST_CASE("a current stored chunk is reused, a stale one resampled", "[world][hi
     marked.samples = terrain::ChunkSamples::filled(
         terrain::Sample{.distance = 5, .material = terrain::material_none});
     REQUIRE(s.put_chunk(marked));
-    CHECK(unwrap(materialize(s, key)) == marked);
+    CHECK(unwrap(materialize(s, cache, key)) == marked);
 
     // An operation on the far side of the planet does not reach the chunk.
     REQUIRE(record(s, pit(Vec3{.x = 0, .y = 0, .z = -radius}, 10.0), player));
-    CHECK(unwrap(materialize(s, key)) == marked);
+    CHECK(unwrap(materialize(s, cache, key)) == marked);
 
     // One digging into it does.
     const auto dug = unwrap(record(s, pit(top, 3.0), player));
-    const terrain::Chunk after = unwrap(materialize(s, key));
+    const terrain::Chunk after = unwrap(materialize(s, cache, key));
     CHECK(after.stamp.edit_sequence == dug);
     CHECK(after.samples != marked.samples);
     CHECK(after.samples != first.samples);
@@ -112,11 +114,12 @@ TEST_CASE("a current stored chunk is reused, a stale one resampled", "[world][hi
     older.stamp.generator = model::sampler_version + 1;
     older.samples = marked.samples;
     REQUIRE(s.put_chunk(older));
-    CHECK(unwrap(materialize(s, key)) == after);
+    CHECK(unwrap(materialize(s, cache, key)) == after);
 }
 
 TEST_CASE("the search widens for operations kept from farther away", "[world][history]") {
     auto s = store();
+    OperationCache cache;
     REQUIRE(record(s, planet(), generator));
     const auto key = chunk_at(s, top, s.layout().finest_depth());
     const model::ChunkFrame frame = unwrap(model::chunk_frame(s.layout(), key));
@@ -131,7 +134,7 @@ TEST_CASE("the search widens for operations kept from farther away", "[world][hi
                       generator));
     REQUIRE(record(s, pit(top + Vec3{.x = 0, .y = 0, .z = 40.0}, 5.0, 60.0), generator));
 
-    const ChunkHistory history = unwrap(chunk_history(s, key));
+    const ChunkHistory history = unwrap(chunk_history(s, cache, key));
     CHECK(history.operations.size() == 3);
     CHECK(history.newest == mound + 1);
 }
@@ -153,6 +156,7 @@ TEST_CASE("recording checks operations and bounds them to the planet", "[world][
 
 TEST_CASE("a damaged history is reported, not guessed around", "[world][history]") {
     auto s = store();
+    OperationCache cache;
     REQUIRE(record(s, planet(), generator));
     REQUIRE(s.append_edit(ws::terrain_store::EditRequest{
         .author = player,
@@ -160,5 +164,5 @@ TEST_CASE("a damaged history is reported, not guessed around", "[world][history]
         .bounds = s.planet().frame.root_box(),
         .payload = {std::byte{1}, std::byte{0}}}));
     const auto key = chunk_at(s, top, s.layout().finest_depth());
-    CHECK(materialize(s, key).error().code == ws::ErrorCode::Parse);
+    CHECK(materialize(s, cache, key).error().code == ws::ErrorCode::Parse);
 }

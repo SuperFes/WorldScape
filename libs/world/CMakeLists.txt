@@ -1,10 +1,12 @@
 ws_add_library(world
     SOURCES
+        src/chunk_source.cpp
         src/coats.cpp
         src/generation.cpp
         src/history.cpp
         src/map.cpp
         src/materials.cpp
+        src/operation_cache.cpp
         src/relief.cpp
     DEPENDS
         ws::climate
@@ -19,8 +21,10 @@ ws_add_library(world
         ws::terrain_store)
 
 ws_add_tests(world
+    tests/chunk_source_tests.cpp
     tests/coats_tests.cpp
     tests/generation_tests.cpp
     tests/history_tests.cpp
     tests/map_tests.cpp
+    tests/operation_cache_tests.cpp
     tests/relief_tests.cpp)

@@ -7,6 +7,7 @@
 #include <ws/terrain_store/terrain_store.hpp>
 #include <ws/world/generation.hpp>
 #include <ws/world/map.hpp>
+#include <ws/world/operation_cache.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +27,8 @@ struct WorldConfig {
     world::GenerationSettings generation;
     // Width of the map drawn at startup and attached to reports; 0 draws none.
     std::uint32_t map_width = 0;
+    // Threads for work that spreads over them; zero for one per hardware thread.
+    unsigned threads = 0;
 };
 
 // Every setting but `seed` has a default. Unknown settings, wrong types and values no planet can
@@ -47,6 +50,7 @@ public:
 private:
     std::optional<WorldConfig> config_;
     std::unique_ptr<terrain_store::TerrainStore> store_;
+    std::unique_ptr<world::OperationCache> operations_;
     world::Generated generated_;
     std::optional<world::Map> map_;
     std::vector<std::byte> map_png_;

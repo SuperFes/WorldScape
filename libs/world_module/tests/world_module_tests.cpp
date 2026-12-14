@@ -72,6 +72,7 @@ TEST_CASE("world config fills defaults and places files in var", "[world_module]
     CHECK(c.generation.relief_m == 1'000.0);
     CHECK(c.generation.sea_level_m == 0.0);
     CHECK(c.map_width == 1024);
+    CHECK(c.threads == 0);
     CHECK(c.generation.tectonics == ws::tectonics::Settings{});
     CHECK(c.generation.soil_depth_m == 2.0);
     CHECK(c.generation.climate == ws::climate::Settings{});
@@ -95,6 +96,10 @@ TEST_CASE("world config refuses what no planet can have", "[world_module]") {
     CHECK(refused("seed = 1\nrelief_m = 20000\n") == ws::ErrorCode::InvalidArgument);
     CHECK(refused("seed = 1\nsea_level_m = 5000\n") == ws::ErrorCode::InvalidArgument);
     CHECK(read_world_config(world_section("seed = 1\nmap_width = 0\n"), paths()));
+    CHECK(refused("seed = 1\nthreads = -1\n") == ws::ErrorCode::InvalidArgument);
+    CHECK(refused("seed = 1\nthreads = 1025\n") == ws::ErrorCode::InvalidArgument);
+    CHECK(unwrap(read_world_config(world_section("seed = 1\nthreads = 3\n"), paths())).threads ==
+          3);
     CHECK(refused("seed = 1\n[modules.world.tectonics]\nplats = 5\n") ==
           ws::ErrorCode::InvalidArgument);
     CHECK(refused("seed = 1\n[modules.world.tectonics]\nplates = 1\n") ==

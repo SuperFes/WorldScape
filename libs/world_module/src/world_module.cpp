@@ -2,6 +2,7 @@
 
 #include <ws/core/assert.hpp>
 #include <ws/core/log.hpp>
+#include <ws/core/parallel.hpp>
 #include <ws/image/image.hpp>
 
 #include <array>
@@ -16,9 +17,9 @@ namespace ws::world_module {
 
 namespace {
 
-constexpr std::array<std::string_view, 11> known_keys{
+constexpr std::array<std::string_view, 12> known_keys{
     "file",        "seed",         "radius_m",  "headroom_m", "leaf_size_m", "relief_m",
-    "sea_level_m", "soil_depth_m", "map_width", "tectonics",  "climate"};
+    "sea_level_m", "soil_depth_m", "map_width", "threads",    "tectonics",   "climate"};
 
 constexpr std::array<std::string_view, 6> tectonics_keys{"cells",
                                                          "plates",
@@ -188,6 +189,7 @@ Result<WorldConfig> read_world_config(const Config& section, const engine::Modul
     const auto sea = read.get_or<double>("sea_level_m", 0.0);
     const auto soil = read.get_or<double>("soil_depth_m", 2.0);
     const auto map_width = read.get_or<std::int64_t>("map_width", 1024);
+    const auto threads = read.get_or<std::int64_t>("threads", 0);
     if (auto status = read.status(); !status) {
         return std::unexpected{std::move(status.error())};
     }
@@ -210,6 +212,13 @@ Result<WorldConfig> read_world_config(const Config& section, const engine::Modul
                           std::format("{}: '{}.map_width' must be 0 or an even width up to {}",
                                       section.source(), section.prefix(), widest_map));
     }
+    constexpr std::int64_t most_threads = 1024;
+    if (threads < 0 || threads > most_threads) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::format("{}: '{}.threads' must be 0 for one per hardware thread, or "
+                                      "up to {}",
+                                      section.source(), section.prefix(), most_threads));
+    }
     WorldConfig config{
         .file = std::filesystem::path{file},
         .seed = static_cast<std::uint64_t>(seed),
@@ -221,6 +230,7 @@ Result<WorldConfig> read_world_config(const Config& section, const engine::Modul
                        .soil_depth_m = soil,
                        .climate = *climate},
         .map_width = static_cast<std::uint32_t>(map_width),
+        .threads = static_cast<unsigned>(threads),
     };
     if (config.file.is_relative()) {
         config.file = (paths.var / config.file).lexically_normal();
@@ -248,6 +258,7 @@ Status WorldModule::start(engine::ModuleContext& context) {
         return std::unexpected{std::move(store.error())};
     }
     store_ = std::make_unique<terrain_store::TerrainStore>(std::move(*store));
+    operations_ = std::make_unique<world::OperationCache>();
 
     const auto generating = std::chrono::steady_clock::now();
     auto generated = world::generate(*store_, config->generation);
@@ -262,16 +273,19 @@ Status WorldModule::start(engine::ModuleContext& context) {
 
     if (config->map_width > 0) {
         const auto drawing = std::chrono::steady_clock::now();
-        auto map = world::render_map(*store_, {.width = config->map_width,
-                                               .radius_m = config->generation.radius_m,
-                                               .relief_m = config->generation.relief_m,
-                                               .sea_level_m = config->generation.sea_level_m});
+        auto map = world::render_map(*store_, *operations_,
+                                     {.width = config->map_width,
+                                      .radius_m = config->generation.radius_m,
+                                      .relief_m = config->generation.relief_m,
+                                      .sea_level_m = config->generation.sea_level_m,
+                                      .threads = config->threads});
         if (!map) {
             return std::unexpected{std::move(map.error())};
         }
         map_png_ = image::encode_png(map->image);
         map_ = std::move(*map);
-        log::info(context.channel(), "map drawn in {:.1f} ms", elapsed_ms(drawing));
+        log::info(context.channel(), "map drawn in {:.1f} ms on {} threads", elapsed_ms(drawing),
+                  resolve_threads(config->threads));
     }
     config_ = std::move(*config);
 
@@ -289,6 +303,7 @@ void WorldModule::stop() noexcept {
         reporter_->remove_provider(provider_);
         reporter_ = nullptr;
     }
+    operations_.reset();
     store_.reset();
 }
 
@@ -305,6 +320,10 @@ void WorldModule::report(report::Section& section) const {
                                           config_->generation.relief_m, world::generator_version,
                                           generated_.created ? ", generated this run" : ""));
     section.add("store", store_->describe());
+    const auto cached = operations_->stats();
+    section.add("decoded operations",
+                std::format("{} kept in {} bytes, {} hits, {} misses", cached.entries, cached.bytes,
+                            cached.hits, cached.misses));
     if (map_) {
         section.add("map", std::format("{}x{} from depth {}, {} chunks read, ground {:.1f} to "
                                        "{:.1f} m, sea level {} m",

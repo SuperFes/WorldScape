@@ -3,6 +3,7 @@
 #include <ws/core/result.hpp>
 #include <ws/image/image.hpp>
 #include <ws/terrain_store/terrain_store.hpp>
+#include <ws/world/operation_cache.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,8 @@ struct MapSettings {
     double relief_m = 0.0;
     // Height of the sea above the radius; ground below it is drawn as sea floor.
     double sea_level_m = 0.0;
+    // Threads tracing columns; zero for one per hardware thread. The map is the same for any.
+    unsigned threads = 0;
 };
 
 struct Map {
@@ -37,8 +40,8 @@ struct Map {
 
 // A shaded relief map of the planet as stored, coloured by the ground's material: every column is
 // traced down through the materialized chunks until it meets the ground, so it shows the world, not
-// the generator.
-[[nodiscard]] Result<Map> render_map(terrain_store::TerrainStore& store,
+// the generator. Operations are decoded through `operations`, which holds this store's history.
+[[nodiscard]] Result<Map> render_map(terrain_store::TerrainStore& store, OperationCache& operations,
                                      const MapSettings& settings);
 
 } // namespace ws::world

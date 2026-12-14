@@ -26,6 +26,7 @@ relief_m = 1000         # how far a tall mountain rises
 sea_level_m = 0
 soil_depth_m = 2        # ground each biome leaves over the bedrock
 map_width = 1024        # map drawn at startup and attached to reports; 0 for none
+threads = 0             # threads generating chunks; 0 for one per hardware thread
 
 # Plate tectonics shaping continents and oceans, in Earth-like units at any planet size.
 [modules.world.tectonics]

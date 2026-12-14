@@ -39,15 +39,18 @@ MapSettings settings(std::uint32_t width) {
 
 TEST_CASE("maps need a size and a scale", "[world][map]") {
     auto store = generated();
-    CHECK(render_map(store, settings(0)).error().code == ws::ErrorCode::InvalidArgument);
-    CHECK(render_map(store, settings(31)).error().code == ws::ErrorCode::InvalidArgument);
-    CHECK(render_map(store, {.width = 32, .radius_m = 1000.0, .relief_m = 0.0}).error().code ==
-          ws::ErrorCode::InvalidArgument);
+    OperationCache cache;
+    CHECK(render_map(store, cache, settings(0)).error().code == ws::ErrorCode::InvalidArgument);
+    CHECK(render_map(store, cache, settings(31)).error().code == ws::ErrorCode::InvalidArgument);
+    CHECK(
+        render_map(store, cache, {.width = 32, .radius_m = 1000.0, .relief_m = 0.0}).error().code ==
+        ws::ErrorCode::InvalidArgument);
 }
 
 TEST_CASE("a map finds the ground in every column", "[world][map]") {
     auto store = generated();
-    const Map map = unwrap(render_map(store, settings(64)));
+    OperationCache cache;
+    const Map map = unwrap(render_map(store, cache, settings(64)));
     CHECK(map.image.width() == 64);
     CHECK(map.image.height() == 32);
     CHECK(map.open_columns == 0);
@@ -72,15 +75,40 @@ TEST_CASE("a map finds the ground in every column", "[world][map]") {
     CHECK(map.ground_materials.size() > 1);
 }
 
+TEST_CASE("a map is the same however many threads trace it", "[world][map]") {
+    // Each from a fresh planet, so the threads also share materializing its chunks.
+    const auto traced = [](unsigned threads) {
+        auto store = generated();
+        OperationCache cache;
+        MapSettings s = settings(64);
+        s.threads = threads;
+        return unwrap(render_map(store, cache, s));
+    };
+    const Map first = traced(1);
+    const Map second = traced(5);
+    CHECK(first.chunks == second.chunks);
+    bool same = true;
+    for (std::uint32_t y = 0; y < first.image.height(); ++y) {
+        for (std::uint32_t x = 0; x < first.image.width(); ++x) {
+            same = same && first.image.at(x, y) == second.image.at(x, y);
+        }
+    }
+    CHECK(same);
+    CHECK(first.ground_materials == second.ground_materials);
+    CHECK(first.lowest_m == second.lowest_m);
+    CHECK(first.highest_m == second.highest_m);
+}
+
 TEST_CASE("a map shows edits, not just what was generated", "[world][map]") {
     auto store = generated();
-    const Map before = unwrap(render_map(store, settings(64)));
+    OperationCache cache;
+    const Map before = unwrap(render_map(store, cache, settings(64)));
     // A crater at latitude 0, longitude 0, which is the middle of the map.
     REQUIRE(record(store,
                    model::ShapeOp{.shape = model::Sphere{.centre = {.x = 1000.0}, .radius = 400.0},
                                   .combine = model::Combine::Subtract},
                    7));
-    const Map after = unwrap(render_map(store, settings(64)));
+    const Map after = unwrap(render_map(store, cache, settings(64)));
     CHECK(after.lowest_m < before.lowest_m - 100.0);
     CHECK(after.image.at(32, 16) != before.image.at(32, 16));
     CHECK(after.image.at(0, 0) == before.image.at(0, 0));

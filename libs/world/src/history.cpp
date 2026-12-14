@@ -64,27 +64,6 @@ spatial::WorldBox non_empty(spatial::WorldBox b) {
     return b;
 }
 
-struct Decoded {
-    std::vector<model::Operation> operations;
-    std::vector<std::uint64_t> sequences;
-};
-
-Result<Decoded> decode_all(const std::vector<terrain_store::EditRecord>& records) {
-    Decoded out;
-    out.operations.reserve(records.size());
-    out.sequences.reserve(records.size());
-    for (const terrain_store::EditRecord& r : records) {
-        auto op = model::decode(r.kind, r.payload);
-        if (!op) {
-            return make_error(op.error().code,
-                              std::format("edit {}: {}", r.sequence, op.error().message));
-        }
-        out.operations.push_back(*op);
-        out.sequences.push_back(r.sequence);
-    }
-    return out;
-}
-
 } // namespace
 
 Result<terrain_store::EditRequest> edit_for(const spatial::OctreeFrame& frame,
@@ -113,7 +92,8 @@ Result<std::uint64_t> record(terrain_store::TerrainStore& store, const model::Op
 // Widens the search until the operations kept for the chunk cannot reach past it: anything
 // beyond would have to lie farther away than everything kept after it can move surfaces, which
 // is exactly what relevant_operations() leaves out.
-Result<ChunkHistory> chunk_history(terrain_store::TerrainStore& store, spatial::CellKey key) {
+Result<ChunkHistory> chunk_history(terrain_store::TerrainStore& store, OperationCache& cache,
+                                   spatial::CellKey key) {
     const auto frame = model::chunk_frame(store.layout(), key);
     if (!frame) {
         return std::unexpected{frame.error()};
@@ -123,34 +103,35 @@ Result<ChunkHistory> chunk_history(terrain_store::TerrainStore& store, spatial::
     for (int round = 0;; ++round) {
         const spatial::WorldBox region =
             non_empty(to_world(store.planet().frame, frame->samples.expanded(margin)));
-        auto records = store.edits_overlapping(region, 0);
-        if (!records) {
-            return std::unexpected{std::move(records.error())};
+        auto headers = store.edit_headers_overlapping(region, 0);
+        if (!headers) {
+            return std::unexpected{std::move(headers.error())};
         }
-        auto decoded = decode_all(*records);
-        if (!decoded) {
-            return std::unexpected{std::move(decoded.error())};
+        auto operations = cache.operations(store, *headers);
+        if (!operations) {
+            return std::unexpected{std::move(operations.error())};
         }
-        const std::vector<bool> kept = model::relevant_mask(decoded->operations, *frame);
+        const std::vector<bool> kept = model::relevant_mask(*operations, *frame);
         double reach = 0.0;
         ChunkHistory history;
         for (std::size_t i = 0; i < kept.size(); ++i) {
             if (kept[i]) {
-                reach += model::reach_within(decoded->operations[i], frame->samples);
-                history.operations.push_back(decoded->operations[i]);
-                history.newest = std::max(history.newest, decoded->sequences[i]);
+                reach += model::reach_within((*operations)[i], frame->samples);
+                history.operations.push_back(std::move((*operations)[i]));
+                history.newest = std::max(history.newest, (*headers)[i].sequence);
             }
         }
         if (saturation + reach <= margin) {
             log::trace(channel(), "{}: {} of {} operations after {} rounds", key.to_string(),
-                       history.operations.size(), records->size(), round + 1);
+                       history.operations.size(), headers->size(), round + 1);
             return history;
         }
         margin = saturation + reach;
     }
 }
 
-Result<terrain::Chunk> materialize(terrain_store::TerrainStore& store, spatial::CellKey key) {
+Result<terrain::Chunk> materialize(terrain_store::TerrainStore& store, OperationCache& cache,
+                                   spatial::CellKey key) {
     const auto frame = model::chunk_frame(store.layout(), key);
     if (!frame) {
         return std::unexpected{frame.error()};
@@ -164,7 +145,7 @@ Result<terrain::Chunk> materialize(terrain_store::TerrainStore& store, spatial::
         // saturation of the chunk, as nothing kept after it could carry it farther.
         const spatial::WorldBox near = non_empty(to_world(
             store.planet().frame, frame->samples.expanded(saturation_spacings * frame->spacing)));
-        auto newer = store.edits_overlapping(near, (*stored)->stamp.edit_sequence);
+        auto newer = store.edit_headers_overlapping(near, (*stored)->stamp.edit_sequence);
         if (!newer) {
             return std::unexpected{std::move(newer.error())};
         }
@@ -177,7 +158,7 @@ Result<terrain::Chunk> materialize(terrain_store::TerrainStore& store, spatial::
     if (!latest) {
         return std::unexpected{std::move(latest.error())};
     }
-    auto history = chunk_history(store, key);
+    auto history = chunk_history(store, cache, key);
     if (!history) {
         return std::unexpected{std::move(history.error())};
     }

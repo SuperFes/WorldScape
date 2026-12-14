@@ -5,6 +5,7 @@
 #include <ws/spatial/cell_key.hpp>
 #include <ws/terrain/chunk.hpp>
 #include <ws/terrain_store/terrain_store.hpp>
+#include <ws/world/operation_cache.hpp>
 
 #include <cstdint>
 #include <vector>
@@ -30,13 +31,14 @@ struct ChunkHistory {
     std::uint64_t newest = 0;
 };
 
+// Operations are decoded through `cache`, which must hold this store's history alone.
 [[nodiscard]] Result<ChunkHistory> chunk_history(terrain_store::TerrainStore& store,
-                                                 spatial::CellKey key);
+                                                 OperationCache& cache, spatial::CellKey key);
 
 // The chunk as the history makes it now: the stored copy while no operation recorded since it was
 // sampled reaches it, otherwise sampled again and stored, stamped with the latest sequence of the
 // history it was sampled from.
 [[nodiscard]] Result<terrain::Chunk> materialize(terrain_store::TerrainStore& store,
-                                                 spatial::CellKey key);
+                                                 OperationCache& cache, spatial::CellKey key);
 
 } // namespace ws::world

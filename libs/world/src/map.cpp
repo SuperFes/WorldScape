@@ -1,11 +1,12 @@
 #include <ws/world/map.hpp>
 
 #include <ws/core/log.hpp>
+#include <ws/core/parallel.hpp>
 #include <ws/dmath/math.hpp>
 #include <ws/dmath/vec3.hpp>
 #include <ws/spatial/units.hpp>
 #include <ws/terrain/chunk.hpp>
-#include <ws/world/history.hpp>
+#include <ws/world/chunk_source.hpp>
 #include <ws/world/materials.hpp>
 
 #include <algorithm>
@@ -13,7 +14,7 @@
 #include <cmath>
 #include <format>
 #include <limits>
-#include <map>
+#include <memory>
 #include <numbers>
 #include <vector>
 
@@ -28,15 +29,20 @@ log::ChannelId channel() {
 
 using Vec3 = dmath::Vec3;
 
+// Chunks kept in memory while tracing: more than the rows being traced at once reach.
+constexpr std::size_t chunks_kept = 2048;
+// Bands of rows each tracing thread takes in turn: enough to even out uneven bands.
+constexpr std::size_t bands_per_thread = 4;
+
 // The planet's distance field as stored at one chunk depth: the samples of every chunk at that
 // depth form one lattice, interpolated across chunk boundaries.
 class StoredField {
 public:
-    StoredField(terrain_store::TerrainStore& store, std::uint8_t depth)
-        : store_(store), depth_(depth),
-          spacing_m_(spatial::units_to_metres(store.layout().sample_spacing(depth))),
+    StoredField(const terrain::ChunkLayout& layout, ChunkSource& source, std::uint8_t depth)
+        : source_(source), depth_(depth),
+          spacing_m_(spatial::units_to_metres(layout.sample_spacing(depth))),
           nodes_((std::uint64_t{1} << depth) * terrain::chunk_edge) {
-        const auto& frame = store.layout().frame();
+        const auto& frame = layout.frame();
         const auto min = spatial::relative_metres(frame.root_box().min, frame.centre());
         WS_ASSERT(min.has_value(), "the root box is representable");
         origin_ = *min;
@@ -71,8 +77,6 @@ public:
         }
         return best.material;
     }
-
-    [[nodiscard]] std::size_t loads() const noexcept { return loads_; }
 
     // Signed distance in metres; outside the octree counts as far from anything.
     Result<double> distance(const Vec3& p) {
@@ -110,13 +114,6 @@ public:
     }
 
 private:
-    static constexpr std::size_t cache_limit = 512;
-
-    struct Cached {
-        terrain::Chunk chunk;
-        std::uint64_t used = 0;
-    };
-
     [[nodiscard]] double far() const noexcept {
         return terrain::distance_spacings(terrain::distance_max) * spacing_m_;
     }
@@ -128,24 +125,14 @@ private:
                                                        .z = n[2] >> terrain::chunk_log2});
         WS_ASSERT(key.has_value(), "lattice nodes lie inside the octree");
         // Neighbouring lookups nearly always land in the chunk used last.
-        if (last_ != cache_.end() && last_->first == key->bits()) {
-            return sample(last_->second.chunk, n);
-        }
-        auto found = cache_.find(key->bits());
-        if (found == cache_.end()) {
-            if (cache_.size() >= cache_limit) {
-                evict();
-            }
-            auto chunk = materialize(store_, *key);
+        if (!last_ || last_->key != *key) {
+            auto chunk = source_.get(*key);
             if (!chunk) {
                 return std::unexpected{std::move(chunk.error())};
             }
-            ++loads_;
-            found = cache_.emplace(key->bits(), Cached{.chunk = std::move(*chunk)}).first;
+            last_ = std::move(*chunk);
         }
-        found->second.used = ++clock_;
-        last_ = found;
-        return sample(found->second.chunk, n);
+        return sample(*last_, n);
     }
 
     [[nodiscard]] static terrain::Sample sample(const terrain::Chunk& chunk,
@@ -156,24 +143,12 @@ private:
                                 static_cast<unsigned>(n[2] & mask));
     }
 
-    void evict() {
-        const auto oldest = std::ranges::min_element(
-            cache_, {}, [](const auto& entry) { return entry.second.used; });
-        if (oldest == last_) {
-            last_ = cache_.end();
-        }
-        cache_.erase(oldest);
-    }
-
-    terrain_store::TerrainStore& store_;
+    ChunkSource& source_;
     std::uint8_t depth_;
     double spacing_m_;
     std::uint64_t nodes_;
     Vec3 origin_;
-    std::map<U128, Cached> cache_;
-    std::map<U128, Cached>::iterator last_ = cache_.end();
-    std::uint64_t clock_ = 0;
-    std::size_t loads_ = 0;
+    std::shared_ptr<const terrain::Chunk> last_;
 };
 
 struct Column {
@@ -298,41 +273,64 @@ std::uint8_t depth_for(const terrain::ChunkLayout& layout, double pixel_m) {
     return layout.finest_depth();
 }
 
-// Traces every column, row by row, and tallies what was found into `map`.
-Result<std::vector<Column>> trace_columns(StoredField& field, const terrain::ChunkLayout& layout,
+// Traces every column, rows spread over `threads`, and tallies what was found into `map`.
+Result<std::vector<Column>> trace_columns(ChunkSource& source, const terrain::ChunkLayout& layout,
                                           const MapSettings& settings, Map& map) {
     const std::uint32_t width = map.image.width();
     const std::uint32_t height = map.image.height();
+    const double spacing_m = spatial::units_to_metres(layout.sample_spacing(map.depth));
     // Inside the octree along every direction, a sample short of its faces.
-    const double top =
-        (0.5 * spatial::units_to_metres(layout.frame().cell_edge(0))) - field.spacing_m();
+    const double top = (0.5 * spatial::units_to_metres(layout.frame().cell_edge(0))) - spacing_m;
+    std::vector<Column> columns(static_cast<std::size_t>(width) * height);
+    // Rows next to each other read the same chunks, so threads trace bands of rows, and the
+    // bands traced at the same time lie a share of the map apart: each thread materializes its
+    // own chunks rather than waiting on another's.
+    const std::size_t bands =
+        std::min<std::size_t>(resolve_threads(settings.threads) * bands_per_thread, height);
+    std::vector<std::size_t> order;
+    order.reserve(bands);
+    for (std::size_t first = 0; first < bands_per_thread; ++first) {
+        for (std::size_t band = first; band < bands; band += bands_per_thread) {
+            order.push_back(band);
+        }
+    }
+    auto traced = parallel_for(bands, settings.threads, "map", [&](std::size_t i) -> Status {
+        const std::size_t band = order.at(i);
+        StoredField field(layout, source, map.depth);
+        for (std::size_t y = band * height / bands; y < (band + 1) * height / bands; ++y) {
+            const dmath::SinCos lat =
+                dmath::sincos(latitude(static_cast<std::uint32_t>(y), height));
+            for (std::uint32_t x = 0; x < width; ++x) {
+                const dmath::SinCos lon = dmath::sincos(
+                    (((x + 0.5) / width) * 2.0 * std::numbers::pi) - std::numbers::pi);
+                const Vec3 dir{.x = lat.cos * lon.cos, .y = lat.cos * lon.sin, .z = lat.sin};
+                auto column = trace(field, dir, top, settings.radius_m);
+                if (!column) {
+                    return std::unexpected{std::move(column.error())};
+                }
+                columns.at((y * width) + x) = *column;
+            }
+        }
+        return {};
+    });
+    if (!traced) {
+        return std::unexpected{std::move(traced.error())};
+    }
     map.lowest_m = std::numeric_limits<double>::infinity();
     map.highest_m = -std::numeric_limits<double>::infinity();
-    std::vector<Column> columns(static_cast<std::size_t>(width) * height);
-    for (std::uint32_t y = 0; y < height; ++y) {
-        const dmath::SinCos lat = dmath::sincos(latitude(y, height));
-        for (std::uint32_t x = 0; x < width; ++x) {
-            const dmath::SinCos lon =
-                dmath::sincos((((x + 0.5) / width) * 2.0 * std::numbers::pi) - std::numbers::pi);
-            const Vec3 dir{.x = lat.cos * lon.cos, .y = lat.cos * lon.sin, .z = lat.sin};
-            auto column = trace(field, dir, top, settings.radius_m);
-            if (!column) {
-                return std::unexpected{std::move(column.error())};
-            }
-            columns.at((static_cast<std::size_t>(y) * width) + x) = *column;
-            switch (column->kind) {
-            case Column::Kind::Open:
-                ++map.open_columns;
-                break;
-            case Column::Kind::Buried:
-                ++map.buried_columns;
-                break;
-            case Column::Kind::Ground:
-                map.lowest_m = std::min(map.lowest_m, column->height);
-                map.highest_m = std::max(map.highest_m, column->height);
-                ++map.ground_materials[column->material];
-                break;
-            }
+    for (const Column& column : columns) {
+        switch (column.kind) {
+        case Column::Kind::Open:
+            ++map.open_columns;
+            break;
+        case Column::Kind::Buried:
+            ++map.buried_columns;
+            break;
+        case Column::Kind::Ground:
+            map.lowest_m = std::min(map.lowest_m, column.height);
+            map.highest_m = std::max(map.highest_m, column.height);
+            ++map.ground_materials[column.material];
+            break;
         }
     }
     return columns;
@@ -387,7 +385,8 @@ void paint(std::span<const Column> columns, const MapSettings& settings, double 
 
 } // namespace
 
-Result<Map> render_map(terrain_store::TerrainStore& store, const MapSettings& settings) {
+Result<Map> render_map(terrain_store::TerrainStore& store, OperationCache& operations,
+                       const MapSettings& settings) {
     if (settings.width < 2 || settings.width % 2 != 0 || !(settings.radius_m > 0.0) ||
         !(settings.relief_m > 0.0) || !std::isfinite(settings.sea_level_m)) {
         return make_error(ErrorCode::InvalidArgument,
@@ -401,19 +400,20 @@ Result<Map> render_map(terrain_store::TerrainStore& store, const MapSettings& se
     const double pixel_m = 2.0 * std::numbers::pi * settings.radius_m / settings.width;
     Map map{
         .image = std::move(*image), .depth = depth_for(layout, pixel_m), .ground_materials = {}};
-    StoredField field(store, map.depth);
-
-    auto columns = trace_columns(field, layout, settings, map);
+    ChunkSource source(store, operations, chunks_kept);
+    auto columns = trace_columns(source, layout, settings, map);
     if (!columns) {
         return std::unexpected{std::move(columns.error())};
     }
     paint(*columns, settings, pixel_m, map.image);
-    map.chunks = field.loads();
+    const ChunkSource::Stats loaded = source.stats();
+    map.chunks = loaded.loads;
     log::info(channel(),
               "map {}x{} from depth {} ({:.1f} m samples): {} chunks, ground {:.1f} to {:.1f} m, "
-              "{} open and {} buried columns",
-              map.image.width(), map.image.height(), map.depth, field.spacing_m(), map.chunks,
-              map.lowest_m, map.highest_m, map.open_columns, map.buried_columns);
+              "{} open and {} buried columns; {} waits for another thread's chunk",
+              map.image.width(), map.image.height(), map.depth,
+              spatial::units_to_metres(layout.sample_spacing(map.depth)), map.chunks, map.lowest_m,
+              map.highest_m, map.open_columns, map.buried_columns, loaded.waits);
     return map;
 }
 
