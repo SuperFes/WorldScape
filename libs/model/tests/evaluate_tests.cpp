@@ -44,6 +44,14 @@ Vec3 at_radius(Vec3 direction, double r) {
     return ws::dmath::normalized(direction) * r;
 }
 
+// Distance from p to the box; zero inside.
+double distance_to(const Box& box, const Vec3& p) {
+    const double dx = std::fmax(std::fmax(box.min.x - p.x, 0.0), p.x - box.max.x);
+    const double dy = std::fmax(std::fmax(box.min.y - p.y, 0.0), p.y - box.max.y);
+    const double dz = std::fmax(std::fmax(box.min.z - p.z, 0.0), p.z - box.max.z);
+    return ws::dmath::length(Vec3{.x = dx, .y = dy, .z = dz});
+}
+
 } // namespace
 
 TEST_CASE("empty space has no surface", "[model][evaluate]") {
@@ -234,9 +242,50 @@ TEST_CASE("operations are checked and know their reach", "[model][operation]") {
     const ShapeOp cut{.shape = Sphere{.centre = {.x = 10, .y = 0, .z = 0}, .radius = 2.0},
                       .combine = Combine::Subtract,
                       .blend = 1.0};
-    CHECK(influence(cut) == Box{.min = {7, -3, -3}, .max = {13, 3, 3}});
+    CHECK(influence(cut) == Box{.min = {.x = 6.75, .y = -3.25, .z = -3.25},
+                                .max = {.x = 13.25, .y = 3.25, .z = 3.25}});
     CHECK(influence(Operation{hills()}).is_everywhere());
     CHECK(influence(ShapeOp{.shape = Sphere{}, .combine = Combine::Intersect}).is_everywhere());
+}
+
+TEST_CASE("outside its influence an operation changes only far distances", "[model][operation]") {
+    ws::dmath::Rng rng{55};
+    for (int i = 0; i < 100; ++i) {
+        const double cx = rng.uniform(-50.0, 50.0);
+        const double cy = rng.uniform(-50.0, 50.0);
+        const double cz = rng.uniform(950.0, 1050.0);
+        const double r = rng.uniform(1.0, 30.0);
+        const double blend = rng.uniform(0.0, 20.0);
+        const auto combine = (i % 2 == 0) ? Combine::Add : Combine::Subtract;
+        const Operation op =
+            ShapeOp{.shape = Sphere{.centre = {.x = cx, .y = cy, .z = cz}, .radius = r},
+                    .combine = combine,
+                    .blend = blend,
+                    .material = soil};
+        const Box reach = influence(op);
+        const std::vector<Operation> before{planet(), hills()};
+        const std::vector<Operation> after{planet(), hills(), op};
+        for (int j = 0; j < 200; ++j) {
+            const double x = rng.uniform(-150.0, 150.0);
+            const double y = rng.uniform(-150.0, 150.0);
+            const double z = rng.uniform(850.0, 1150.0);
+            const Vec3 p{.x = x, .y = y, .z = z};
+            const double away = distance_to(reach, p);
+            if (away <= 0.0) {
+                continue;
+            }
+            const FieldSample a = evaluate(before, p, 0.0);
+            const FieldSample b = evaluate(after, p, 0.0);
+            REQUIRE((a.distance <= 0.0) == (b.distance <= 0.0));
+            if (a.distance <= 0.0) {
+                REQUIRE(a.material == b.material);
+            }
+            if (a.distance != b.distance || a.material != b.material) {
+                REQUIRE(std::abs(a.distance) >= away);
+                REQUIRE(std::abs(b.distance) >= away);
+            }
+        }
+    }
 }
 
 TEST_CASE("evaluation is deterministic", "[model][evaluate][determinism]") {

@@ -48,9 +48,11 @@ bool is_valid(const Operation& op) {
 Box influence(const Operation& op) {
     return std::visit(Overloaded{
                           [](const ShapeOp& o) {
+                              // A blended seam reaches `blend` beyond the shape and sinks
+                              // by up to a quarter of it on top.
                               return o.combine == Combine::Intersect
                                          ? Box::everywhere()
-                                         : bounds(o.shape).expanded(o.blend);
+                                         : bounds(o.shape).expanded(1.25 * o.blend);
                           },
                           [](const Displace&) { return Box::everywhere(); },
                           [](const Paint& o) { return bounds(o.shape); },

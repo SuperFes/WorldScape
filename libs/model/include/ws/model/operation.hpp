@@ -75,7 +75,9 @@ using Operation = std::variant<ShapeOp, Displace, Paint>;
 // material.
 [[nodiscard]] bool is_valid(const Operation& op);
 
-// Every point whose distance or material the operation can change.
+// Where the operation acts. Outside this box it changes no sign and no solid's material; a
+// distance, or which surface open space is nearest to, changes only where both the old and the
+// new distance are at least as far from zero as the point is from the box.
 [[nodiscard]] Box influence(const Operation& op);
 
 } // namespace ws::model
