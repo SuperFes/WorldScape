@@ -1,5 +1,7 @@
 #include <ws/world/map.hpp>
 
+#include "support/planets.hpp"
+
 #include <ws/spatial/octree_frame.hpp>
 #include <ws/testing/unwrap.hpp>
 #include <ws/world/generation.hpp>
@@ -16,7 +18,7 @@ namespace spatial = ws::spatial;
 
 namespace {
 
-constexpr GenerationSettings small{.radius_m = 1000.0, .relief_m = 80.0};
+constexpr GenerationSettings small = test::small_planet();
 
 ws::terrain_store::TerrainStore generated() {
     const auto frame = unwrap(spatial::OctreeFrame::for_planet(

@@ -1,5 +1,7 @@
 #include <ws/world/generation.hpp>
 
+#include "support/planets.hpp"
+
 #include <ws/model/operation_codec.hpp>
 #include <ws/spatial/octree_frame.hpp>
 #include <ws/spatial/units.hpp>
@@ -8,6 +10,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -22,7 +25,11 @@ namespace terrain = ws::terrain;
 
 namespace {
 
-constexpr GenerationSettings small{.radius_m = 1000.0, .relief_m = 80.0};
+constexpr GenerationSettings small = test::small_planet();
+
+GenerationSettings sized(double radius_m, double relief_m) {
+    return {.radius_m = radius_m, .relief_m = relief_m, .tectonics = test::quick_tectonics()};
+}
 
 ws::terrain_store::TerrainStore store(std::uint64_t seed = 9) {
     const auto frame = unwrap(spatial::OctreeFrame::for_planet(
@@ -53,33 +60,47 @@ spatial::CellKey chunk_at(const ws::terrain_store::TerrainStore& s, double z, st
 
 TEST_CASE("generation settings must describe a planet", "[world][generation]") {
     CHECK(validate(small));
-    CHECK_FALSE(validate({.radius_m = 0.0, .relief_m = 1.0}));
-    CHECK_FALSE(validate({.radius_m = 100.0, .relief_m = 0.0}));
-    CHECK_FALSE(validate({.radius_m = 100.0, .relief_m = 100.0}));
-    CHECK_FALSE(validate({.radius_m = std::numeric_limits<double>::infinity(), .relief_m = 1.0}));
+    CHECK_FALSE(validate(sized(0.0, 1.0)));
+    CHECK_FALSE(validate(sized(100.0, 0.0)));
+    CHECK_FALSE(validate(sized(100.0, 100.0)));
+    CHECK_FALSE(validate(sized(std::numeric_limits<double>::infinity(), 1.0)));
 }
 
-TEST_CASE("the base planet is a deterministic sphere with layered relief", "[world][generation]") {
-    const auto ops = base_planet(7, {.radius_m = 12500.0, .relief_m = 1000.0}, 0.25);
-    REQUIRE(ops.size() == 4);
-    const auto& sphere = std::get<model::ShapeOp>(ops[0]);
+TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to the leaf",
+          "[world][generation]") {
+    const auto ops = unwrap(planet_operations(7, sized(12500.0, 1000.0), 0.25));
+    REQUIRE(ops.size() > 10);
+    const auto& sphere = std::get<model::ShapeOp>(ops.front());
     CHECK(sphere.combine == model::Combine::Add);
     CHECK(sphere.material == bedrock);
-    CHECK(std::get<model::Sphere>(sphere.shape).radius == 12500.0);
-    for (std::size_t i = 1; i < ops.size(); ++i) {
+    // Ocean floor lies below the radius: the base sits between the deepest trench and it.
+    const double base = std::get<model::Sphere>(sphere.shape).radius;
+    CHECK(base < 12500.0);
+    CHECK(base > 12500.0 - 1000.0);
+    for (std::size_t i = 1; i + 2 < ops.size(); ++i) {
+        const auto& uplift = std::get<model::Uplift>(ops[i]);
+        CHECK(uplift.reference_radius == 12500.0);
+        CHECK(std::abs(uplift.height) == 1000.0 * 0.5 / 8.0);
+        CHECK(model::is_valid(ops[i]));
+    }
+    for (std::size_t i = ops.size() - 2; i < ops.size(); ++i) {
         const auto& layer = std::get<model::Displace>(ops[i]);
         CHECK(layer.anchor == model::Anchor::Surface);
-        CHECK(layer.reference_radius == 12500.0);
         CHECK(model::is_valid(ops[i]));
     }
     // The finest layer reaches down to the leaf size: 125 m halves eight times above 0.25 m.
-    CHECK(std::get<model::Displace>(ops[3]).octaves == 9);
+    CHECK(std::get<model::Displace>(ops.back()).octaves == 9);
 
     CHECK(fingerprint(ops) ==
-          fingerprint(base_planet(7, {.radius_m = 12500.0, .relief_m = 1000.0}, 0.25)));
+          fingerprint(unwrap(planet_operations(7, sized(12500.0, 1000.0), 0.25))));
     CHECK(fingerprint(ops) !=
-          fingerprint(base_planet(8, {.radius_m = 12500.0, .relief_m = 1000.0}, 0.25)));
-    CHECK(fingerprint(ops) == 0x757ab0d002fc4dabULL);
+          fingerprint(unwrap(planet_operations(8, sized(12500.0, 1000.0), 0.25))));
+    INFO("fingerprint " << fingerprint(ops));
+    CHECK(fingerprint(ops) == 0xb776df2119982003ULL);
+
+    auto bad = sized(12500.0, 1000.0);
+    bad.tectonics.plates = 1;
+    CHECK(planet_operations(7, bad, 0.25).error().code == ws::ErrorCode::InvalidArgument);
 }
 
 TEST_CASE("generation records survive encoding and refuse damage", "[world][generation]") {
@@ -95,7 +116,7 @@ TEST_CASE("generation records survive encoding and refuse damage", "[world][gene
     auto newer = data;
     newer[1] = std::byte{static_cast<std::uint8_t>(generator_version + 1)};
     CHECK(decode_generation(newer).error().code == ws::ErrorCode::Unsupported);
-    CHECK(decode_generation(encode_generation({.radius_m = 5.0, .relief_m = 9.0})).error().code ==
+    CHECK(decode_generation(encode_generation(sized(5.0, 9.0))).error().code ==
           ws::ErrorCode::Corrupt);
 }
 
@@ -103,17 +124,20 @@ TEST_CASE("a planet is generated once into its store", "[world][generation]") {
     auto s = store();
     const Generated first = unwrap(generate(s, small));
     CHECK(first.created);
-    CHECK(first.operations == 4);
-    CHECK(unwrap(s.latest_edit_sequence()) == 4);
+    CHECK(first.operations > 10);
+    const auto latest = unwrap(s.latest_edit_sequence());
+    CHECK(latest == first.operations);
     CHECK(unwrap(unwrap(s.get_edit(1))).author == generation_author);
 
     const Generated again = unwrap(generate(s, small));
     CHECK_FALSE(again.created);
-    CHECK(unwrap(s.latest_edit_sequence()) == 4);
+    CHECK(unwrap(s.latest_edit_sequence()) == latest);
 
-    CHECK(generate(s, {.radius_m = 1000.0, .relief_m = 90.0}).error().code ==
-          ws::ErrorCode::InvalidArgument);
-    CHECK(unwrap(s.latest_edit_sequence()) == 4);
+    CHECK(generate(s, sized(1000.0, 90.0)).error().code == ws::ErrorCode::InvalidArgument);
+    auto other_plates = small;
+    other_plates.tectonics.plates = 6;
+    CHECK(generate(s, other_plates).error().code == ws::ErrorCode::InvalidArgument);
+    CHECK(unwrap(s.latest_edit_sequence()) == latest);
 }
 
 TEST_CASE("generation refuses a history it did not start", "[world][generation]") {

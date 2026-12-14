@@ -16,9 +16,16 @@ namespace ws::world_module {
 
 namespace {
 
-constexpr std::array<std::string_view, 8> known_keys{"file",        "seed",        "radius_m",
+constexpr std::array<std::string_view, 9> known_keys{"file",        "seed",        "radius_m",
                                                      "headroom_m",  "leaf_size_m", "relief_m",
-                                                     "sea_level_m", "map_width"};
+                                                     "sea_level_m", "map_width",   "tectonics"};
+
+constexpr std::array<std::string_view, 6> tectonics_keys{"cells",
+                                                         "plates",
+                                                         "continental_fraction",
+                                                         "duration_myr",
+                                                         "max_speed_deg_per_myr",
+                                                         "rift_interval_myr"};
 
 // Reads settings in turn and keeps the first failure, so a section is checked once at the end.
 class Settings {
@@ -96,6 +103,41 @@ Result<terrain_store::TerrainStore> open_or_create(const std::filesystem::path& 
     return terrain_store::TerrainStore::create(file, planet);
 }
 
+// The [tectonics] table; anything left out keeps the simulation's defaults.
+Result<tectonics::Settings> read_tectonics(const Config& section) {
+    auto table = section.section_or_empty("tectonics");
+    if (!table) {
+        return std::unexpected{std::move(table.error())};
+    }
+    if (auto known = table->check_keys(tectonics_keys); !known) {
+        return std::unexpected{std::move(known.error())};
+    }
+    const tectonics::Settings defaults;
+    Settings read{*table};
+    const auto cells =
+        read.get_or<std::int64_t>("cells", static_cast<std::int64_t>(defaults.cells));
+    const auto plates = read.get_or<std::int64_t>("plates", defaults.plates);
+    tectonics::Settings out = defaults;
+    out.continental_fraction =
+        read.get_or<double>("continental_fraction", defaults.continental_fraction);
+    out.duration_myr = read.get_or<double>("duration_myr", defaults.duration_myr);
+    out.max_speed_deg_per_myr =
+        read.get_or<double>("max_speed_deg_per_myr", defaults.max_speed_deg_per_myr);
+    out.rift_interval_myr = read.get_or<double>("rift_interval_myr", defaults.rift_interval_myr);
+    if (auto status = read.status(); !status) {
+        return std::unexpected{std::move(status.error())};
+    }
+    constexpr std::int64_t most_plates = 1 << 16;
+    if (cells < 0 || plates < 0 || plates > most_plates) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::format("{}: '{}.cells' and '{}.plates' must not be negative",
+                                      table->source(), table->prefix(), table->prefix()));
+    }
+    out.cells = static_cast<std::uint64_t>(cells);
+    out.plates = static_cast<int>(plates);
+    return out;
+}
+
 } // namespace
 
 Result<WorldConfig> read_world_config(const Config& section, const engine::ModulePaths& paths) {
@@ -114,6 +156,10 @@ Result<WorldConfig> read_world_config(const Config& section, const engine::Modul
     if (auto status = read.status(); !status) {
         return std::unexpected{std::move(status.error())};
     }
+    auto plates = read_tectonics(section);
+    if (!plates) {
+        return std::unexpected{std::move(plates.error())};
+    }
     if (seed < 0) {
         return make_error(
             ErrorCode::InvalidArgument,
@@ -129,7 +175,7 @@ Result<WorldConfig> read_world_config(const Config& section, const engine::Modul
         .file = std::filesystem::path{file},
         .seed = static_cast<std::uint64_t>(seed),
         .extent = {.radius_m = radius, .headroom_m = headroom, .leaf_size_m = leaf},
-        .generation = {.radius_m = radius, .relief_m = relief},
+        .generation = {.radius_m = radius, .relief_m = relief, .tectonics = *plates},
         .sea_level_m = sea,
         .map_width = static_cast<std::uint32_t>(map_width),
     };

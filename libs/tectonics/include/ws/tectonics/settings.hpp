@@ -22,6 +22,8 @@ struct Settings {
     // Mean time between rifts splitting the largest plate; plates locked in continental
     // collision weld together on their own, so this sets how often supercontinents break up.
     double rift_interval_myr = 60.0;
+
+    friend bool operator==(const Settings&, const Settings&) = default;
 };
 
 // InvalidArgument naming the first setting out of range.

@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -32,7 +33,11 @@ constexpr const char* small_planet = "seed = 11\n"
                                      "radius_m = 1000\n"
                                      "headroom_m = 200\n"
                                      "relief_m = 80\n"
-                                     "map_width = 32\n";
+                                     "map_width = 32\n"
+                                     "[modules.world.tectonics]\n"
+                                     "cells = 642\n"
+                                     "plates = 5\n"
+                                     "duration_myr = 40\n";
 
 struct Host {
     Host() {
@@ -65,6 +70,7 @@ TEST_CASE("world config fills defaults and places files in var", "[world_module]
     CHECK(c.generation.relief_m == 1'000.0);
     CHECK(c.sea_level_m == 0.0);
     CHECK(c.map_width == 1024);
+    CHECK(c.generation.tectonics == ws::tectonics::Settings{});
 
     const WorldConfig absolute =
         unwrap(read_world_config(world_section("seed = 4\nfile = \"/data/p.db\"\n"), paths()));
@@ -85,12 +91,34 @@ TEST_CASE("world config refuses what no planet can have", "[world_module]") {
     CHECK(refused("seed = 1\nrelief_m = 20000\n") == ws::ErrorCode::InvalidArgument);
     CHECK(refused("seed = 1\nsea_level_m = 5000\n") == ws::ErrorCode::InvalidArgument);
     CHECK(read_world_config(world_section("seed = 1\nmap_width = 0\n"), paths()));
+    CHECK(refused("seed = 1\n[modules.world.tectonics]\nplats = 5\n") ==
+          ws::ErrorCode::InvalidArgument);
+    CHECK(refused("seed = 1\n[modules.world.tectonics]\nplates = 1\n") ==
+          ws::ErrorCode::InvalidArgument);
+    CHECK(refused("seed = 1\n[modules.world.tectonics]\ncells = -5\n") ==
+          ws::ErrorCode::InvalidArgument);
+}
+
+TEST_CASE("world config reads the tectonics table", "[world_module]") {
+    const WorldConfig c = unwrap(read_world_config(
+        world_section("seed = 4\n[modules.world.tectonics]\ncells = 642\nplates = 5\n"
+                      "continental_fraction = 0.4\nduration_myr = 40\n"
+                      "max_speed_deg_per_myr = 0.5\nrift_interval_myr = 90\n"),
+        paths()));
+    const ws::tectonics::Settings& t = c.generation.tectonics;
+    CHECK(t.cells == 642);
+    CHECK(t.plates == 5);
+    CHECK(t.continental_fraction == 0.4);
+    CHECK(t.duration_myr == 40.0);
+    CHECK(t.max_speed_deg_per_myr == 0.5);
+    CHECK(t.rift_interval_myr == 90.0);
 }
 
 TEST_CASE("the world module generates its planet once and maps it", "[world_module]") {
     const ws::testing::TempDir dir{"world_module"};
     const ws::engine::ModulePaths here{.config_dir = dir.path(), .var = dir.path()};
     const auto file = dir.path() / "world" / "planet.wsterrain";
+    std::uint64_t generated = 0;
     {
         Host h;
         ws::engine::ModuleHost host(h.catalog, *h.logger, *h.reporter, here);
@@ -98,7 +126,8 @@ TEST_CASE("the world module generates its planet once and maps it", "[world_modu
         CHECK(std::filesystem::exists(file));
         auto* world = dynamic_cast<WorldModule*>(host.find("world"));
         REQUIRE(world != nullptr);
-        CHECK(unwrap(world->store().latest_edit_sequence()) == 4);
+        generated = unwrap(world->store().latest_edit_sequence());
+        CHECK(generated > 4);
 
         const auto report = h.reporter->make("test");
         CHECK(report.render().contains("generated this run"));
@@ -113,7 +142,7 @@ TEST_CASE("the world module generates its planet once and maps it", "[world_modu
         REQUIRE(host.start(parse(config_text(std::string{small_planet}))));
         auto* world = dynamic_cast<WorldModule*>(host.find("world"));
         REQUIRE(world != nullptr);
-        CHECK(unwrap(world->store().latest_edit_sequence()) == 4);
+        CHECK(unwrap(world->store().latest_edit_sequence()) == generated);
         CHECK_FALSE(h.reporter->make("test").render().contains("generated this run"));
         host.stop();
     }

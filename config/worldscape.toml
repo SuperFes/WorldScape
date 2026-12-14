@@ -25,3 +25,12 @@ leaf_size_m = 0.25      # finest detail; a power of two
 relief_m = 1000         # how far a tall mountain rises
 sea_level_m = 0
 map_width = 1024        # map drawn at startup and attached to reports; 0 for none
+
+# Plate tectonics shaping continents and oceans, in Earth-like units at any planet size.
+[modules.world.tectonics]
+cells = 40962                # simulation resolution; cost grows with this, never with radius
+plates = 12
+continental_fraction = 0.3
+duration_myr = 300
+max_speed_deg_per_myr = 0.9
+rift_interval_myr = 60
