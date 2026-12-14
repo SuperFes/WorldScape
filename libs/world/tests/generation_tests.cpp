@@ -123,7 +123,7 @@ TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to th
     CHECK(fingerprint(ops) !=
           fingerprint(unwrap(planet_operations(8, sized(12500.0, 1000.0), detail))));
     INFO("fingerprint " << fingerprint(ops));
-    CHECK(fingerprint(ops) == 0x994b1ff2a6423f95ULL);
+    CHECK(fingerprint(ops) == 0x337653b143dfd8ecULL);
 
     auto bad = sized(12500.0, 1000.0);
     bad.tectonics.plates = 1;

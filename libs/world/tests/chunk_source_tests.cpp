@@ -153,7 +153,7 @@ TEST_CASE("a chunk that fails to load is reported and can be asked for again",
         .author = 1,
         .kind = static_cast<std::uint16_t>(model::OperationKind::Boolean),
         .bounds = s.planet().frame.root_box(),
-        .payload = {std::byte{1}, std::byte{0}}}));
+        .payload = {std::byte{model::operation_format_version}, std::byte{0}}}));
     OperationCache cache;
     ChunkSource source(s, cache, 4);
     const auto key = surface_chunks(s, 6, 1).front();

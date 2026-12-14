@@ -162,7 +162,7 @@ TEST_CASE("a damaged history is reported, not guessed around", "[world][history]
         .author = player,
         .kind = static_cast<std::uint16_t>(model::OperationKind::Boolean),
         .bounds = s.planet().frame.root_box(),
-        .payload = {std::byte{1}, std::byte{0}}}));
+        .payload = {std::byte{model::operation_format_version}, std::byte{0}}}));
     const auto key = chunk_at(s, top, s.layout().finest_depth());
     CHECK(materialize(s, cache, key).error().code == ws::ErrorCode::Parse);
 }

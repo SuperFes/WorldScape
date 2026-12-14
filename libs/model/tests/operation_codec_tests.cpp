@@ -6,9 +6,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <variant>
 #include <vector>
 
 using namespace ws::model;
@@ -35,7 +37,9 @@ std::vector<Operation> samples() {
                  .wavelength = 0.1,
                  .octaves = 32,
                  .gain = 0.55,
-                 .reference_radius = 12500.0},
+                 .reference_radius = 12500.0,
+                 .ramp = {{.height = -50.0, .scale = 0.25}, {.height = 100.0, .scale = 1.0}}},
+        Displace{.seed = 3, .amplitude = 1.0, .wavelength = 2.0, .reference_radius = 4.0},
         Paint{.shape = Capsule{.a = {}, .b = {.x = 1, .y = 1, .z = 1}, .radius = 0.5},
               .material = 65535},
         Uplift{.loop = test::ring({.x = 0.3, .y = -0.2, .z = 1.0}, 0.05, 9, 17.5),
@@ -74,9 +78,9 @@ TEST_CASE("each operation type has its own kind", "[model][codec]") {
     const std::vector<Operation> ops = samples();
     CHECK(unwrap(encode(ops[0])).kind == OperationKind::Boolean);
     CHECK(unwrap(encode(ops[3])).kind == OperationKind::Displace);
-    CHECK(unwrap(encode(ops[4])).kind == OperationKind::Paint);
-    CHECK(unwrap(encode(ops[5])).kind == OperationKind::Uplift);
-    CHECK(unwrap(encode(ops[6])).kind == OperationKind::SurfacePaint);
+    CHECK(unwrap(encode(ops[5])).kind == OperationKind::Paint);
+    CHECK(unwrap(encode(ops[6])).kind == OperationKind::Uplift);
+    CHECK(unwrap(encode(ops[7])).kind == OperationKind::SurfacePaint);
 }
 
 TEST_CASE("the payload layout is fixed", "[model][codec]") {
@@ -109,7 +113,7 @@ TEST_CASE("operation decoding classifies what it refuses", "[model][codec]") {
     }
     SECTION("newer version") {
         auto payload = shape.payload;
-        payload[0] = std::byte{2};
+        payload[0] = std::byte{operation_format_version + 1};
         CHECK(code_of(kind, payload) == ws::ErrorCode::Unsupported);
     }
     SECTION("cut short") {
@@ -143,13 +147,38 @@ TEST_CASE("operation decoding classifies what it refuses", "[model][codec]") {
     }
 }
 
+TEST_CASE("displacement decoding refuses ramps it cannot hold", "[model][codec]") {
+    const Displace d = std::get<Displace>(samples()[3]);
+    const auto kind = static_cast<std::uint16_t>(OperationKind::Displace);
+    const auto encoded = unwrap(encode(d)).payload;
+    // The stop count follows the fixed fields; each stop is two doubles.
+    const std::size_t count_at = encoded.size() - (d.ramp.size() * 16) - 1;
+    REQUIRE(encoded[count_at] == std::byte{2});
+
+    SECTION("more stops than any ramp holds") {
+        auto payload = encoded;
+        payload[count_at] = std::byte{max_ramp_stops + 1};
+        CHECK(code_of(kind, payload) == ws::ErrorCode::Corrupt);
+    }
+    SECTION("stops out of order") {
+        auto payload = encoded;
+        const auto first = payload.begin() + static_cast<std::ptrdiff_t>(count_at + 1);
+        std::swap_ranges(first, first + 16, first + 16);
+        CHECK(code_of(kind, payload) == ws::ErrorCode::Corrupt);
+    }
+    SECTION("cut short inside the ramp") {
+        const std::vector<std::byte> cut(encoded.begin(), encoded.end() - 8);
+        CHECK(code_of(kind, cut) == ws::ErrorCode::Parse);
+    }
+}
+
 TEST_CASE("a surface paint's loop is optional, an uplift's is not", "[model][codec]") {
-    const auto whole = unwrap(encode(samples()[7]));
+    const auto whole = unwrap(encode(samples()[8]));
     CHECK(std::get<SurfacePaint>(
               unwrap(decode(static_cast<std::uint16_t>(whole.kind), whole.payload)))
               .loop == nullptr);
     // An uplift whose vertex count is zero.
-    auto uplift = unwrap(encode(samples()[5])).payload;
+    auto uplift = unwrap(encode(samples()[6])).payload;
     constexpr std::size_t count_at = 1 + (3 * 8);
     uplift.resize(count_at + 4);
     for (std::size_t i = 0; i < 4; ++i) {
@@ -160,7 +189,7 @@ TEST_CASE("a surface paint's loop is optional, an uplift's is not", "[model][cod
 }
 
 TEST_CASE("uplift decoding refuses loops it cannot hold", "[model][codec]") {
-    const auto uplift = unwrap(encode(samples()[5]));
+    const auto uplift = unwrap(encode(samples()[6]));
     const auto kind = static_cast<std::uint16_t>(uplift.kind);
     // version, three doubles, then the vertex count.
     constexpr std::size_t count_at = 1 + (3 * 8);

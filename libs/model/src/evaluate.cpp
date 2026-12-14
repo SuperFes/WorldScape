@@ -347,7 +347,13 @@ FieldSample Evaluator::operator()(const Vec3& p, double spacing) const {
                                break;
                            }
                        },
-                       [&](const Displace& o) { s.distance -= height(o, p, spacing); },
+                       [&](const Displace& o) {
+                           const double scale =
+                               ramp_scale(o.ramp, r - s.distance - o.reference_radius);
+                           if (scale > 0.0) {
+                               s.distance -= scale * height(o, p, spacing);
+                           }
+                       },
                        [&](const Paint& o) {
                            if (distance(o.shape, p) <= 0.0) {
                                s.material = o.material;

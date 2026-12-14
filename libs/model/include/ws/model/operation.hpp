@@ -4,9 +4,12 @@
 #include <ws/model/surface_loop.hpp>
 #include <ws/terrain/sample.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <variant>
+#include <vector>
 
 namespace ws::model {
 
@@ -47,6 +50,21 @@ enum class Pattern : std::uint8_t {
     Ridged,
 };
 
+// At ground `height` metres above a reference radius, an amplitude is scaled by `scale`, from 0 to
+// 1. Between stops the scale is interpolated linearly and past the ends it holds; no stops scale
+// by one everywhere.
+struct RampStop {
+    double height = 0.0;
+    double scale = 1.0;
+
+    friend bool operator==(const RampStop&, const RampStop&) = default;
+};
+
+inline constexpr std::size_t max_ramp_stops = 16;
+
+// The scale a ramp gives at ground `height` metres above its reference radius.
+[[nodiscard]] double ramp_scale(std::span<const RampStop> ramp, double height) noexcept;
+
 // Pushes the surface outwards by fractal noise of `amplitude` metres at most. Octaves start at
 // `wavelength` metres and halve; each applies only where the model is sampled finely enough to
 // show it, which is what gives coarser levels of detail the same ground with less detail.
@@ -61,6 +79,10 @@ struct Displace {
     double gain = 0.5;
     // Surface noise is laid out on a sphere of this radius about the planet's centre.
     double reference_radius = 1.0;
+    // Scales the amplitude by the height of the ground under the point, as the model stands
+    // before this displacement, so detail can differ between plains, peaks and sea floors.
+    // Initialized explicitly so designated initializers may leave it out.
+    std::vector<RampStop> ramp{}; // NOLINT(readability-redundant-member-init)
 
     friend bool operator==(const Displace&, const Displace&) = default;
 };

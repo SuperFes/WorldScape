@@ -30,7 +30,7 @@ enum class OperationKind : std::uint8_t {
     SurfacePaint = 5,
 };
 
-inline constexpr std::uint8_t operation_format_version = 1;
+inline constexpr std::uint8_t operation_format_version = 2;
 
 struct EncodedOperation {
     OperationKind kind = OperationKind::Boolean;

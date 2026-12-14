@@ -141,6 +141,55 @@ TEST_CASE("surface detail rides with the ground", "[model][evaluate]") {
     CHECK(std::abs(offset) <= 40.0);
 }
 
+TEST_CASE("a ramp interpolates between its stops and holds past them", "[model][operation]") {
+    CHECK(ramp_scale({}, 123.0) == 1.0);
+    const std::vector<RampStop> ramp{{.height = -10.0, .scale = 0.2},
+                                     {.height = 0.0, .scale = 0.0},
+                                     {.height = 20.0, .scale = 1.0}};
+    CHECK(ramp_scale(ramp, -1e9) == 0.2);
+    CHECK(ramp_scale(ramp, -10.0) == 0.2);
+    CHECK(ramp_scale(ramp, -5.0) == Approx(0.1));
+    CHECK(ramp_scale(ramp, 0.0) == 0.0);
+    CHECK(ramp_scale(ramp, 5.0) == Approx(0.25));
+    CHECK(ramp_scale(ramp, 20.0) == 1.0);
+    CHECK(ramp_scale(ramp, 1e9) == 1.0);
+}
+
+TEST_CASE("a displacement's ramp scales it by the height of the ground beneath",
+          "[model][evaluate]") {
+    const Displace plain = hills();
+    Displace half = hills();
+    half.ramp = {{.height = 0.0, .scale = 0.5}};
+    Displace none = hills();
+    none.ramp = {{.height = 0.0, .scale = 0.0}};
+    // Zero on the bare sphere, full on ground raised 30 m.
+    Displace raised = hills();
+    raised.ramp = {{.height = 0.0, .scale = 0.0}, {.height = 30.0, .scale = 1.0}};
+    const std::vector<Operation> bare_ops{planet()};
+    const std::vector<Operation> plain_ops{planet(), plain};
+    const std::vector<Operation> half_ops{planet(), half};
+    const std::vector<Operation> none_ops{planet(), none};
+    const std::vector<Operation> raised_ops{planet(), raised};
+    ws::dmath::Rng rng{14};
+    for (int i = 0; i < 200; ++i) {
+        const double x = rng.normal();
+        const double y = rng.normal();
+        const double z = rng.normal();
+        const Vec3 p = at_radius({.x = x, .y = y, .z = z}, radius);
+        const double bare = evaluate(bare_ops, p, 0.0).distance;
+        const double full = evaluate(plain_ops, p, 0.0).distance - bare;
+        REQUIRE(evaluate(half_ops, p, 0.0).distance - bare == Approx(0.5 * full).margin(1e-9));
+        REQUIRE(evaluate(none_ops, p, 0.0).distance == Approx(bare).margin(1e-9));
+        REQUIRE(evaluate(raised_ops, p, 0.0).distance == Approx(bare).margin(1e-9));
+    }
+    // On the plateau's settled top the ground stands 30 m up, so the displacement is whole.
+    const Vec3 top = at_radius({.z = 1.0}, radius + 30.0);
+    const std::vector<Operation> plateau_plain{planet(), plateau(), plain};
+    const std::vector<Operation> plateau_raised{planet(), plateau(), raised};
+    CHECK(evaluate(plateau_raised, top, 0.0).distance ==
+          Approx(evaluate(plateau_plain, top, 0.0).distance).margin(1e-9));
+}
+
 TEST_CASE("ridged displacement only raises", "[model][evaluate]") {
     Displace ridges = hills();
     ridges.pattern = Pattern::Ridged;
@@ -477,6 +526,24 @@ TEST_CASE("operations are checked and know their reach", "[model][operation]") {
     CHECK_FALSE(is_valid(d));
     d = hills();
     d.gain = 1.5;
+    CHECK_FALSE(is_valid(d));
+    d = hills();
+    d.ramp = {{.height = 0.0, .scale = 0.5}, {.height = 10.0, .scale = 1.0}};
+    CHECK(is_valid(d));
+    d.ramp = {{.height = 10.0, .scale = 0.5}, {.height = 0.0, .scale = 1.0}};
+    CHECK_FALSE(is_valid(d));
+    d.ramp = {{.height = 0.0, .scale = 0.5}, {.height = 0.0, .scale = 1.0}};
+    CHECK_FALSE(is_valid(d));
+    d.ramp = {{.height = 0.0, .scale = 1.5}};
+    CHECK_FALSE(is_valid(d));
+    d.ramp = {{.height = 0.0, .scale = -0.5}};
+    CHECK_FALSE(is_valid(d));
+    d.ramp = {{.height = nan, .scale = 0.5}};
+    CHECK_FALSE(is_valid(d));
+    d.ramp.clear();
+    for (std::size_t i = 0; i <= max_ramp_stops; ++i) {
+        d.ramp.push_back({.height = static_cast<double>(i), .scale = 1.0});
+    }
     CHECK_FALSE(is_valid(d));
     CHECK_FALSE(is_valid(Paint{.shape = Sphere{}, .material = ws::terrain::material_none}));
     CHECK(is_valid(plateau()));

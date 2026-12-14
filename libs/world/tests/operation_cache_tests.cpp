@@ -84,7 +84,7 @@ TEST_CASE("an edit that does not decode is an error and is not kept", "[world][o
         .author = 1,
         .kind = static_cast<std::uint16_t>(model::OperationKind::Boolean),
         .bounds = s.planet().frame.root_box(),
-        .payload = {std::byte{1}, std::byte{0}}}));
+        .payload = {std::byte{model::operation_format_version}, std::byte{0}}}));
     OperationCache cache;
     CHECK(cache.operations(s, everything(s)).error().code == ws::ErrorCode::Parse);
     CHECK(cache.stats().entries == 0);

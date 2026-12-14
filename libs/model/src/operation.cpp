@@ -50,7 +50,40 @@ Box shell_influence(const SurfaceLoop* loop, double reference_radius, double inn
     return Box{.min = {.x = x.lo, .y = y.lo, .z = z.lo}, .max = {.x = x.hi, .y = y.hi, .z = z.hi}};
 }
 
+bool valid_ramp(std::span<const RampStop> ramp) noexcept {
+    if (ramp.size() > max_ramp_stops) {
+        return false;
+    }
+    for (std::size_t i = 0; i < ramp.size(); ++i) {
+        const RampStop& stop = ramp[i];
+        if (!std::isfinite(stop.height) || !non_negative(stop.scale) || stop.scale > 1.0) {
+            return false;
+        }
+        if (i > 0 && !(ramp[i - 1].height < stop.height)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
+
+double ramp_scale(std::span<const RampStop> ramp, double height) noexcept {
+    if (ramp.empty()) {
+        return 1.0;
+    }
+    if (!(height > ramp.front().height)) {
+        return ramp.front().scale;
+    }
+    if (height >= ramp.back().height) {
+        return ramp.back().scale;
+    }
+    const auto above = std::ranges::upper_bound(ramp, height, {}, &RampStop::height);
+    const RampStop& hi = *above;
+    const RampStop& lo = *(above - 1);
+    const double t = (height - lo.height) / (hi.height - lo.height);
+    return lo.scale + ((hi.scale - lo.scale) * t);
+}
 
 bool is_valid(const Operation& op) {
     return std::visit(
@@ -67,7 +100,7 @@ bool is_valid(const Operation& op) {
                                    (o.pattern == Pattern::Rolling || o.pattern == Pattern::Ridged);
                 return known && non_negative(o.amplitude) && positive(o.wavelength) &&
                        o.octaves >= 1 && o.octaves <= 32 && positive(o.gain) && o.gain <= 1.0 &&
-                       positive(o.reference_radius);
+                       positive(o.reference_radius) && valid_ramp(o.ramp);
             },
             [](const Paint& o) {
                 return is_valid(o.shape) && o.material != terrain::material_none;

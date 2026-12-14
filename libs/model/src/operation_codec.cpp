@@ -138,6 +138,11 @@ OperationKind write_body(ByteWriter& w, const Operation& op) {
                               write_f64(w, o.wavelength);
                               write_f64(w, o.gain);
                               write_f64(w, o.reference_radius);
+                              w.write(static_cast<std::uint8_t>(o.ramp.size()));
+                              for (const RampStop& stop : o.ramp) {
+                                  write_f64(w, stop.height);
+                                  write_f64(w, stop.scale);
+                              }
                               return OperationKind::Displace;
                           },
                           [&](const Paint& o) {
@@ -270,7 +275,16 @@ Result<Operation> decode(std::uint16_t kind, std::span<const std::byte> payload)
         d.wavelength = r.f64();
         d.gain = r.f64();
         d.reference_radius = r.f64();
-        op = d;
+        const auto stops = r.read<std::uint8_t>();
+        if (stops > max_ramp_stops) {
+            return make_error(ErrorCode::Corrupt, "displacement ramp has too many stops");
+        }
+        d.ramp.resize(stops);
+        for (RampStop& stop : d.ramp) {
+            stop.height = r.f64();
+            stop.scale = r.f64();
+        }
+        op = std::move(d);
         break;
     }
     case OperationKind::Paint: {
