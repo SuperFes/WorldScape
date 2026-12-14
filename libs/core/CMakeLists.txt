@@ -9,6 +9,7 @@ ws_add_library(core
         src/log.cpp
         src/log_config.cpp
         src/log_sinks.cpp
+        src/parallel.cpp
         src/report.cpp
         src/result.cpp
         src/stderr.cpp
@@ -23,6 +24,7 @@ ws_add_tests(core
     tests/crash_tests.cpp
     tests/file_tests.cpp
     tests/log_tests.cpp
+    tests/parallel_tests.cpp
     tests/report_tests.cpp
     tests/result_tests.cpp
     tests/u128_tests.cpp)
