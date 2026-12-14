@@ -27,4 +27,11 @@ struct Settings {
 // InvalidArgument naming the first setting out of range.
 [[nodiscard]] Status validate(const Settings& settings);
 
+// Raised whenever a change to the simulation makes the same settings produce a different planet.
+inline constexpr std::uint32_t model_version = 1;
+
+// Identifies the planet these settings produce under this model version: anything derived from
+// a simulation and kept can be recognised as stale by comparing fingerprints.
+[[nodiscard]] std::uint64_t fingerprint(const Settings& settings) noexcept;
+
 } // namespace ws::tectonics

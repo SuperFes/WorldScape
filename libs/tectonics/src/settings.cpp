@@ -1,5 +1,8 @@
 #include <ws/tectonics/settings.hpp>
 
+#include <ws/dmath/hash.hpp>
+
+#include <bit>
 #include <format>
 #include <string_view>
 
@@ -38,6 +41,14 @@ Status validate(const Settings& s) {
         return out_of_range("rift_interval_myr", s.rift_interval_myr, "[1, 10000]");
     }
     return {};
+}
+
+std::uint64_t fingerprint(const Settings& s) noexcept {
+    return dmath::hash(dmath::derive(s.seed, "tectonics.fingerprint"), model_version, s.cells,
+                       s.plates, std::bit_cast<std::uint64_t>(s.continental_fraction),
+                       std::bit_cast<std::uint64_t>(s.duration_myr),
+                       std::bit_cast<std::uint64_t>(s.max_speed_deg_per_myr),
+                       std::bit_cast<std::uint64_t>(s.rift_interval_myr));
 }
 
 } // namespace ws::tectonics

@@ -28,7 +28,7 @@ Settings small() {
                     .max_speed_deg_per_myr = 0.9};
 }
 
-std::uint64_t fingerprint(const Simulation& sim) {
+std::uint64_t world_hash(const Simulation& sim) {
     std::uint64_t h = 0xcbf29ce484222325ULL;
     const auto add = [&](std::uint64_t v) { h = (h ^ v) * 0x100000001b3ULL; };
     for (CellId c = 0; c < sim.grid().cell_count(); ++c) {
@@ -61,6 +61,26 @@ TEST_CASE("settings out of range are refused", "[tectonics]") {
     s = small();
     s.rift_interval_myr = 0.5;
     CHECK_FALSE(validate(s));
+}
+
+TEST_CASE("every setting changes the fingerprint", "[tectonics][determinism]") {
+    const std::uint64_t base = fingerprint(small());
+    CHECK(fingerprint(small()) == base);
+    std::vector<Settings> variants(7, small());
+    variants[0].seed = 43;
+    variants[1].cells = 10'242;
+    variants[2].plates = 9;
+    variants[3].continental_fraction = 0.31;
+    variants[4].duration_myr = 51.0;
+    variants[5].max_speed_deg_per_myr = 1.0;
+    variants[6].rift_interval_myr = 61.0;
+    std::set<std::uint64_t> seen{base};
+    for (const Settings& s : variants) {
+        seen.insert(fingerprint(s));
+    }
+    CHECK(seen.size() == variants.size() + 1);
+    INFO("fingerprint " << std::to_string(base));
+    CHECK(base == 0x7e55adfc0715e9fdULL);
 }
 
 TEST_CASE("the initial planet is fully covered by plates", "[tectonics]") {
@@ -110,12 +130,12 @@ TEST_CASE("the time step keeps plates under half a cell per step", "[tectonics]"
 TEST_CASE("creation is deterministic", "[tectonics][determinism]") {
     const Simulation a = unwrap(Simulation::create(small()));
     const Simulation b = unwrap(Simulation::create(small()));
-    CHECK(fingerprint(a) == fingerprint(b));
+    CHECK(world_hash(a) == world_hash(b));
     Settings other = small();
     other.seed = 43;
-    CHECK(fingerprint(unwrap(Simulation::create(other))) != fingerprint(a));
-    INFO("hash " << std::to_string(fingerprint(a)));
-    CHECK(fingerprint(a) == 0x56b1bbd7d475f01eULL);
+    CHECK(world_hash(unwrap(Simulation::create(other))) != world_hash(a));
+    INFO("hash " << std::to_string(world_hash(a)));
+    CHECK(world_hash(a) == 0x56b1bbd7d475f01eULL);
 }
 
 TEST_CASE("stepping keeps the planet covered and moves the plates", "[tectonics]") {
@@ -201,7 +221,7 @@ TEST_CASE("stepping is deterministic", "[tectonics][determinism]") {
         a.step();
         b.step();
     }
-    CHECK(fingerprint(a) == fingerprint(b));
-    INFO("hash " << std::to_string(fingerprint(a)));
-    CHECK(fingerprint(a) == 0xd25b5df6f273b0e1ULL);
+    CHECK(world_hash(a) == world_hash(b));
+    INFO("hash " << std::to_string(world_hash(a)));
+    CHECK(world_hash(a) == 0xd25b5df6f273b0e1ULL);
 }
