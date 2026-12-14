@@ -1,0 +1,40 @@
+#pragma once
+
+#include <ws/core/result.hpp>
+#include <ws/image/image.hpp>
+#include <ws/terrain_store/terrain_store.hpp>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace ws::world {
+
+struct MapSettings {
+    // The map is width x width/2, longitude across and latitude down.
+    std::uint32_t width = 1024;
+    // Heights are measured from this sphere and coloured over +-relief.
+    double radius_m = 0.0;
+    double relief_m = 0.0;
+    // Height of the sea above the radius; ground below it is drawn as sea floor.
+    double sea_level_m = 0.0;
+};
+
+struct Map {
+    image::Image image;
+    // The chunk depth read, the coarsest whose samples are no farther apart than the map's pixels.
+    std::uint8_t depth = 0;
+    // Chunks read through the history, each materialized and stored if it was not yet current.
+    std::size_t chunks = 0;
+    double lowest_m = 0.0;
+    double highest_m = 0.0;
+    // Columns where no ground was found, or where the ground reached the top of the octree.
+    std::size_t open_columns = 0;
+    std::size_t buried_columns = 0;
+};
+
+// A shaded relief map of the planet as stored: every column is traced down through the
+// materialized chunks until it meets the ground, so it shows the world, not the generator.
+[[nodiscard]] Result<Map> render_map(terrain_store::TerrainStore& store,
+                                     const MapSettings& settings);
+
+} // namespace ws::world

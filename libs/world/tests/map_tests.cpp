@@ -1,0 +1,75 @@
+#include <ws/world/map.hpp>
+
+#include <ws/spatial/octree_frame.hpp>
+#include <ws/testing/unwrap.hpp>
+#include <ws/world/generation.hpp>
+#include <ws/world/history.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstdint>
+
+using namespace ws::world;
+using ws::testing::unwrap;
+namespace model = ws::model;
+namespace spatial = ws::spatial;
+
+namespace {
+
+constexpr GenerationSettings small{.radius_m = 1000.0, .relief_m = 80.0};
+
+ws::terrain_store::TerrainStore generated() {
+    const auto frame = unwrap(spatial::OctreeFrame::for_planet(
+        spatial::WorldPos{},
+        spatial::PlanetExtent{.radius_m = 1000.0, .headroom_m = 200.0, .leaf_size_m = 0.25}));
+    auto store =
+        unwrap(ws::terrain_store::TerrainStore::create_in_memory({.frame = frame, .seed = 3}));
+    REQUIRE(generate(store, small));
+    return store;
+}
+
+MapSettings settings(std::uint32_t width) {
+    return {.width = width, .radius_m = 1000.0, .relief_m = 80.0, .sea_level_m = 0.0};
+}
+
+} // namespace
+
+TEST_CASE("maps need a size and a scale", "[world][map]") {
+    auto store = generated();
+    CHECK(render_map(store, settings(0)).error().code == ws::ErrorCode::InvalidArgument);
+    CHECK(render_map(store, settings(31)).error().code == ws::ErrorCode::InvalidArgument);
+    CHECK(render_map(store, {.width = 32, .radius_m = 1000.0, .relief_m = 0.0}).error().code ==
+          ws::ErrorCode::InvalidArgument);
+}
+
+TEST_CASE("a map finds the ground in every column", "[world][map]") {
+    auto store = generated();
+    const Map map = unwrap(render_map(store, settings(64)));
+    CHECK(map.image.width() == 64);
+    CHECK(map.image.height() == 32);
+    CHECK(map.open_columns == 0);
+    CHECK(map.buried_columns == 0);
+    CHECK(map.chunks > 0);
+    // The layers together can move the ground by at most 1.54 times the relief; interpolation
+    // between samples adds up to a sample spacing.
+    const double spacing = 64.0;
+    CHECK(map.lowest_m >= (-1.54 * 80.0) - spacing);
+    CHECK(map.highest_m <= (1.54 * 80.0) + spacing);
+    CHECK(map.lowest_m < map.highest_m);
+    // Pixels are 98 m across the equator, so chunks are read at depth 1, with 64 m samples.
+    CHECK(map.depth == 1);
+}
+
+TEST_CASE("a map shows edits, not just what was generated", "[world][map]") {
+    auto store = generated();
+    const Map before = unwrap(render_map(store, settings(64)));
+    // A crater at latitude 0, longitude 0, which is the middle of the map.
+    REQUIRE(record(store,
+                   model::ShapeOp{.shape = model::Sphere{.centre = {.x = 1000.0}, .radius = 400.0},
+                                  .combine = model::Combine::Subtract},
+                   7));
+    const Map after = unwrap(render_map(store, settings(64)));
+    CHECK(after.lowest_m < before.lowest_m - 100.0);
+    CHECK(after.image.at(32, 16) != before.image.at(32, 16));
+    CHECK(after.image.at(0, 0) == before.image.at(0, 0));
+}
