@@ -6,6 +6,7 @@
 #include <ws/terrain/chunk.hpp>
 #include <ws/terrain/chunk_layout.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -25,16 +26,43 @@ struct PlanetIdentity {
     friend bool operator==(const PlanetIdentity&, const PlanetIdentity&) noexcept = default;
 };
 
+// An edit as submitted. Its payload is opaque here: `kind` says how the editing layer encodes it.
+struct EditRequest {
+    std::uint64_t author = 0;
+    std::uint16_t kind = 0;
+    // Must contain every point whose sample the edit can change, blending margins included.
+    spatial::WorldBox bounds;
+    std::vector<std::byte> payload;
+};
+
+// A stored edit. Sequences start at 1, only increase and are never reused, so a chunk stamped
+// with sequence n has every edit up to n applied.
+struct EditRecord {
+    std::uint64_t sequence = 0;
+    // Unix time in milliseconds, for people reading the log; replay order is the sequence.
+    std::int64_t recorded_at_ms = 0;
+    std::uint64_t author = 0;
+    std::uint16_t kind = 0;
+    spatial::WorldBox bounds;
+    std::vector<std::byte> payload;
+
+    friend bool operator==(const EditRecord&, const EditRecord&) = default;
+};
+
+inline constexpr std::size_t max_edit_payload = std::size_t{1} << 20;
+
 struct StoreStats {
     std::int64_t schema_version = 0;
     std::int64_t chunk_count = 0;
+    std::int64_t edit_count = 0;
     // Size of the database itself, excluding the write-ahead log.
     std::int64_t database_bytes = 0;
 };
 
-// Persistent terrain of one planet: chunk snapshots keyed by cell. Backed by SQLite in WAL mode,
-// so readers never block the writer. Calls are serialized internally and safe from any thread;
-// for throughput, keep one store per I/O thread rather than sharing one.
+// Persistent terrain of one planet: chunk snapshots keyed by cell and the log of edits made on
+// top of generation. Backed by SQLite in WAL mode, so readers never block the writer. Calls are
+// serialized internally and safe from any thread; for throughput, keep one store per I/O thread
+// rather than sharing one.
 class TerrainStore {
 public:
     // Creates a store in a new or empty file. Fails if the file already holds a database.
@@ -68,6 +96,17 @@ public:
     [[nodiscard]] Result<std::vector<spatial::CellKey>> chunks_within(spatial::CellKey region,
                                                                       std::uint8_t depth);
 
+    // Appends to the edit log and returns the new edit's sequence. The bounds must be non-empty
+    // and overlap the planet's root.
+    [[nodiscard]] Result<std::uint64_t> append_edit(const EditRequest& edit);
+    [[nodiscard]] Result<std::optional<EditRecord>> get_edit(std::uint64_t sequence);
+    // Edits after `after_sequence` whose bounds intersect `chunk`, in sequence order: what must be
+    // replayed onto a copy of the chunk stamped with `after_sequence`.
+    [[nodiscard]] Result<std::vector<EditRecord>> edits_affecting(spatial::CellKey chunk,
+                                                                  std::uint64_t after_sequence);
+    // 0 when the log is empty.
+    [[nodiscard]] Result<std::uint64_t> latest_edit_sequence();
+
     [[nodiscard]] Result<StoreStats> stats();
     // One line for logs and reports.
     [[nodiscard]] std::string describe();
@@ -80,6 +119,6 @@ private:
 };
 
 // Bumped by each schema migration; a store at a higher version is refused.
-inline constexpr std::int64_t schema_version = 1;
+inline constexpr std::int64_t schema_version = 2;
 
 } // namespace ws::terrain_store

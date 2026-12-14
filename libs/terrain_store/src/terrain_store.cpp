@@ -7,9 +7,11 @@
 
 #include <array>
 #include <bit>
+#include <chrono>
 #include <format>
 #include <limits>
 #include <mutex>
+#include <set>
 #include <string_view>
 #include <utility>
 
@@ -26,7 +28,7 @@ log::ChannelId channel() {
 constexpr std::int64_t application_id = 0x57535452;
 
 // Entry i takes the schema from version i to version i + 1.
-constexpr std::array<std::string_view, 1> migrations{
+constexpr std::array<std::string_view, 2> migrations{
     R"sql(
 CREATE TABLE planet (
     id            INTEGER PRIMARY KEY CHECK (id = 1),
@@ -47,6 +49,32 @@ CREATE TABLE chunks (
     edit_sequence INTEGER NOT NULL,
     data          BLOB NOT NULL
 ) STRICT;
+)sql",
+    R"sql(
+-- AUTOINCREMENT so a sequence is never reused, even after the newest edit is deleted.
+CREATE TABLE edits (
+    sequence    INTEGER PRIMARY KEY AUTOINCREMENT,
+    recorded_at INTEGER NOT NULL,
+    author      INTEGER NOT NULL,
+    kind        INTEGER NOT NULL,
+    min_x       INTEGER NOT NULL,
+    min_y       INTEGER NOT NULL,
+    min_z       INTEGER NOT NULL,
+    max_x       INTEGER NOT NULL,
+    max_y       INTEGER NOT NULL,
+    max_z       INTEGER NOT NULL,
+    payload     BLOB NOT NULL
+) STRICT;
+
+-- Each edit is indexed under the few cells, at the deepest depth that needs at most two per
+-- axis, that cover its bounds. Cells nest or are disjoint, so a chunk finds every edit touching
+-- it among its own ancestors and its descendants.
+CREATE TABLE edit_cells (
+    cell     BLOB NOT NULL CHECK (length(cell) = 16),
+    sequence INTEGER NOT NULL REFERENCES edits (sequence) ON DELETE CASCADE,
+    PRIMARY KEY (cell, sequence)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX edit_cells_by_sequence ON edit_cells (sequence);
 )sql",
 };
 static_assert(migrations.size() == schema_version);
@@ -113,7 +141,10 @@ struct Statements {
     sqlite::Statement get;
     sqlite::Statement erase;
     sqlite::Statement within;
-    sqlite::Statement count;
+    sqlite::Statement insert_edit;
+    sqlite::Statement insert_edit_cell;
+    sqlite::Statement get_edit;
+    sqlite::Statement edits_in_cells;
 
     static Result<Statements> prepare(sqlite::Database& db) {
         auto put = db.prepare(
@@ -123,8 +154,17 @@ struct Statements {
         auto get = db.prepare("SELECT generator, edit_sequence, data FROM chunks WHERE key = ?1");
         auto erase = db.prepare("DELETE FROM chunks WHERE key = ?1");
         auto within = db.prepare("SELECT key FROM chunks WHERE key BETWEEN ?1 AND ?2 ORDER BY key");
-        auto count = db.prepare("SELECT count(*) FROM chunks");
-        for (const auto* each : {&put, &get, &erase, &within, &count}) {
+        auto insert_edit = db.prepare(
+            "INSERT INTO edits (recorded_at, author, kind, min_x, min_y, min_z, max_x, max_y, "
+            "max_z, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)");
+        auto insert_edit_cell =
+            db.prepare("INSERT INTO edit_cells (cell, sequence) VALUES (?1, ?2)");
+        auto get_edit = db.prepare("SELECT recorded_at, author, kind, min_x, min_y, min_z, max_x, "
+                                   "max_y, max_z, payload FROM edits WHERE sequence = ?1");
+        auto edits_in_cells = db.prepare(
+            "SELECT sequence FROM edit_cells WHERE cell BETWEEN ?1 AND ?2 AND sequence > ?3");
+        for (const auto* each : {&put, &get, &erase, &within, &insert_edit, &insert_edit_cell,
+                                 &get_edit, &edits_in_cells}) {
             if (!*each) {
                 return std::unexpected{each->error()};
             }
@@ -133,7 +173,10 @@ struct Statements {
                           .get = std::move(*get),
                           .erase = std::move(*erase),
                           .within = std::move(*within),
-                          .count = std::move(*count)};
+                          .insert_edit = std::move(*insert_edit),
+                          .insert_edit_cell = std::move(*insert_edit_cell),
+                          .get_edit = std::move(*get_edit),
+                          .edits_in_cells = std::move(*edits_in_cells)};
     }
 };
 
@@ -531,27 +574,258 @@ Result<std::vector<spatial::CellKey>> TerrainStore::chunks_within(spatial::CellK
     }
 }
 
+namespace {
+
+bool intersects(const spatial::WorldBox& a, const spatial::WorldBox& b) noexcept {
+    return a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y &&
+           a.min.z < b.max.z && b.min.z < a.max.z;
+}
+
+// The cells an edit is indexed under: the deepest chunk depth at which its bounds span at most two
+// cells per axis, so an edit of any size takes at most eight rows.
+std::optional<spatial::CellSpan> index_span(const terrain::ChunkLayout& layout,
+                                            const spatial::WorldBox& bounds) {
+    for (int depth = layout.finest_depth(); depth >= 0; --depth) {
+        auto span = layout.frame().overlapping(bounds, static_cast<std::uint8_t>(depth));
+        if (!span) {
+            return std::nullopt;
+        }
+        if (span->widest() <= 2) {
+            return span;
+        }
+    }
+    return std::nullopt;
+}
+
+std::int64_t now_ms() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+constexpr std::uint64_t max_sequence = std::numeric_limits<std::int64_t>::max();
+
+} // namespace
+
+Result<std::uint64_t> TerrainStore::append_edit(const EditRequest& edit) {
+    const auto& b = edit.bounds;
+    if (b.min.x >= b.max.x || b.min.y >= b.max.y || b.min.z >= b.max.z) {
+        return make_error(ErrorCode::InvalidArgument, "edit bounds are empty");
+    }
+    if (edit.payload.size() > max_edit_payload) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::format("edit payload of {} bytes exceeds {}", edit.payload.size(),
+                                      max_edit_payload));
+    }
+    const std::scoped_lock lock{impl_->mutex};
+    const auto span = index_span(impl_->layout, b);
+    if (!span) {
+        return make_error(ErrorCode::OutOfRange, "edit bounds lie outside the planet's octree");
+    }
+    if (edit.author > max_sequence) {
+        return make_error(ErrorCode::OutOfRange, "author id does not fit the store");
+    }
+
+    auto tx = sqlite::Transaction::begin(impl_->db);
+    if (!tx) {
+        return std::unexpected{std::move(tx.error())};
+    }
+    {
+        const Using insert{impl_->statements.insert_edit};
+        for (const auto& bound :
+             {insert->bind_int(1, now_ms()),
+              insert->bind_int(2, static_cast<std::int64_t>(edit.author)),
+              insert->bind_int(3, edit.kind), insert->bind_int(4, b.min.x),
+              insert->bind_int(5, b.min.y), insert->bind_int(6, b.min.z),
+              insert->bind_int(7, b.max.x), insert->bind_int(8, b.max.y),
+              insert->bind_int(9, b.max.z), insert->bind_blob(10, edit.payload)}) {
+            if (!bound) {
+                return std::unexpected{bound.error()};
+            }
+        }
+        if (auto ran = insert->run(); !ran) {
+            return std::unexpected{std::move(ran.error())};
+        }
+    }
+    const std::int64_t sequence = impl_->db.last_insert_rowid();
+    for (const auto cell : span->keys()) {
+        const Using index{impl_->statements.insert_edit_cell};
+        for (const auto& bound :
+             {index->bind_blob(1, key_blob(cell.bits())), index->bind_int(2, sequence)}) {
+            if (!bound) {
+                return std::unexpected{bound.error()};
+            }
+        }
+        if (auto ran = index->run(); !ran) {
+            return std::unexpected{std::move(ran.error())};
+        }
+    }
+    if (auto committed = tx->commit(); !committed) {
+        return std::unexpected{std::move(committed.error())};
+    }
+    log::debug(channel(), "edit {} kind {} by {} indexed under {} cells at depth {}", sequence,
+               edit.kind, edit.author, span->keys().size(), span->depth);
+    return static_cast<std::uint64_t>(sequence);
+}
+
+namespace {
+
+Result<std::optional<EditRecord>> read_edit(sqlite::Statement& statement, std::uint64_t sequence) {
+    if (sequence == 0 || sequence > max_sequence) {
+        return std::nullopt;
+    }
+    const Using get{statement};
+    if (auto bound = get->bind_int(1, static_cast<std::int64_t>(sequence)); !bound) {
+        return std::unexpected{std::move(bound.error())};
+    }
+    auto row = get->step();
+    if (!row) {
+        return std::unexpected{std::move(row.error())};
+    }
+    if (!*row) {
+        return std::nullopt;
+    }
+    std::array<std::int64_t, 9> v{};
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        auto value = get->column_int(static_cast<int>(i));
+        if (!value) {
+            return std::unexpected{std::move(value.error())};
+        }
+        v.at(i) = *value;
+    }
+    auto payload = get->column_blob(9);
+    if (!payload) {
+        return std::unexpected{std::move(payload.error())};
+    }
+    const auto [recorded_at, author, kind, x0, y0, z0, x1, y1, z1] = v;
+    if (author < 0 || !std::in_range<std::uint16_t>(kind)) {
+        return make_error(ErrorCode::Corrupt,
+                          std::format("edit {} has impossible fields", sequence));
+    }
+    return EditRecord{
+        .sequence = sequence,
+        .recorded_at_ms = recorded_at,
+        .author = static_cast<std::uint64_t>(author),
+        .kind = static_cast<std::uint16_t>(kind),
+        .bounds = {.min = {.x = x0, .y = y0, .z = z0}, .max = {.x = x1, .y = y1, .z = z1}},
+        .payload = std::move(*payload)};
+}
+
+// Sequences after `after` indexed under any cell in `ranges`, ascending and without repeats.
+Result<std::set<std::int64_t>> indexed_after(sqlite::Statement& statement,
+                                             std::span<const spatial::KeyRange> ranges,
+                                             std::int64_t after) {
+    std::set<std::int64_t> sequences;
+    for (const auto& range : ranges) {
+        const Using find{statement};
+        for (const auto& bound :
+             {find->bind_blob(1, key_blob(range.first)), find->bind_blob(2, key_blob(range.last)),
+              find->bind_int(3, after)}) {
+            if (!bound) {
+                return std::unexpected{bound.error()};
+            }
+        }
+        while (true) {
+            auto row = find->step();
+            if (!row) {
+                return std::unexpected{std::move(row.error())};
+            }
+            if (!*row) {
+                break;
+            }
+            auto sequence = find->column_int(0);
+            if (!sequence) {
+                return std::unexpected{std::move(sequence.error())};
+            }
+            sequences.insert(*sequence);
+        }
+    }
+    return sequences;
+}
+
+} // namespace
+
+Result<std::optional<EditRecord>> TerrainStore::get_edit(std::uint64_t sequence) {
+    const std::scoped_lock lock{impl_->mutex};
+    return read_edit(impl_->statements.get_edit, sequence);
+}
+
+Result<std::vector<EditRecord>> TerrainStore::edits_affecting(spatial::CellKey chunk,
+                                                              std::uint64_t after_sequence) {
+    const std::scoped_lock lock{impl_->mutex};
+    const auto& layout = impl_->layout;
+    if (!layout.is_chunk(chunk)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::format("{} is finer than any chunk", chunk.to_string()));
+    }
+    const auto after = static_cast<std::int64_t>(std::min(after_sequence, max_sequence));
+
+    // Ancestors (and the chunk itself) are single keys; descendants are one range per depth.
+    std::vector<spatial::KeyRange> ranges;
+    for (std::uint8_t depth = 0; depth <= chunk.depth(); ++depth) {
+        const auto bits = chunk.ancestor(depth).value_or(chunk).bits();
+        ranges.push_back({.first = bits, .last = bits});
+    }
+    for (auto depth = static_cast<std::uint8_t>(chunk.depth() + 1); depth <= layout.finest_depth();
+         ++depth) {
+        const auto range = chunk.descendants(depth);
+        WS_ASSERT(range.has_value(), "chunk descendants above the finest depth");
+        ranges.push_back({.first = range->first, .last = range->last});
+    }
+
+    auto sequences = indexed_after(impl_->statements.edits_in_cells, ranges, after);
+    if (!sequences) {
+        return std::unexpected{std::move(sequences.error())};
+    }
+
+    // Index cells are coarser than the bounds, so keep only edits that really reach the chunk.
+    const auto box = layout.frame().bounds(chunk);
+    std::vector<EditRecord> edits;
+    for (const std::int64_t sequence : *sequences) {
+        auto edit = read_edit(impl_->statements.get_edit, static_cast<std::uint64_t>(sequence));
+        if (!edit) {
+            return std::unexpected{std::move(edit.error())};
+        }
+        if (!edit->has_value()) {
+            return make_error(ErrorCode::Corrupt,
+                              std::format("edit {} is indexed but missing", sequence));
+        }
+        if (intersects((*edit)->bounds, box)) {
+            edits.push_back(std::move(**edit));
+        }
+    }
+    return edits;
+}
+
+Result<std::uint64_t> TerrainStore::latest_edit_sequence() {
+    const std::scoped_lock lock{impl_->mutex};
+    // sqlite_sequence keeps the highest sequence ever issued, even after deletions.
+    auto latest = query_int(
+        impl_->db, "SELECT coalesce(max(seq), 0) FROM sqlite_sequence WHERE name = 'edits'");
+    if (!latest) {
+        return std::unexpected{std::move(latest.error())};
+    }
+    if (*latest < 0) {
+        return make_error(ErrorCode::Corrupt, "negative edit sequence");
+    }
+    return static_cast<std::uint64_t>(*latest);
+}
+
 Result<StoreStats> TerrainStore::stats() {
     const std::scoped_lock lock{impl_->mutex};
     auto version = impl_->db.user_version();
+    auto chunks = query_int(impl_->db, "SELECT count(*) FROM chunks");
+    auto edits = query_int(impl_->db, "SELECT count(*) FROM edits");
     auto pages = query_int(impl_->db, "PRAGMA page_count");
     auto page_size = query_int(impl_->db, "PRAGMA page_size");
-    const Using count{impl_->statements.count};
-    auto row = count->step();
-    for (const auto* each : {&version, &pages, &page_size}) {
+    for (const auto* each : {&version, &chunks, &edits, &pages, &page_size}) {
         if (!*each) {
             return std::unexpected{each->error()};
         }
     }
-    if (!row) {
-        return std::unexpected{std::move(row.error())};
-    }
-    auto chunks = *row ? count->column_int(0) : Result<std::int64_t>{0};
-    if (!chunks) {
-        return std::unexpected{std::move(chunks.error())};
-    }
-    return StoreStats{
-        .schema_version = *version, .chunk_count = *chunks, .database_bytes = *pages * *page_size};
+    return StoreStats{.schema_version = *version,
+                      .chunk_count = *chunks,
+                      .edit_count = *edits,
+                      .database_bytes = *pages * *page_size};
 }
 
 std::string TerrainStore::describe() {
@@ -559,8 +833,8 @@ std::string TerrainStore::describe() {
     if (!s) {
         return std::format("terrain store (stats unavailable: {})", s.error().describe());
     }
-    return std::format("terrain store schema v{}, {} chunks, {} bytes; {}, seed {:#018x}",
-                       s->schema_version, s->chunk_count, s->database_bytes,
+    return std::format("terrain store schema v{}, {} chunks, {} edits, {} bytes; {}, seed {:#018x}",
+                       s->schema_version, s->chunk_count, s->edit_count, s->database_bytes,
                        impl_->planet.frame.describe(), impl_->planet.seed);
 }
 

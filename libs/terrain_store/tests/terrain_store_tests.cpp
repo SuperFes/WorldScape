@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <thread>
 #include <vector>
@@ -50,6 +51,38 @@ terrain::Chunk surface_chunk(spatial::CellKey key) {
     return {.key = key, .stamp = {.generator = 3, .edit_sequence = 17}, .samples = samples};
 }
 
+// A box given in metres from the root's minimum corner, which every cell boundary is aligned to.
+spatial::WorldBox box_m(const TerrainStore& store, double x0, double y0, double z0, double x1,
+                        double y1, double z1) {
+    const auto origin = store.planet().frame.root_box().min;
+    auto at = [&origin](double x, double y, double z) {
+        return origin + unwrap(spatial::offset_from_metres({.x = x, .y = y, .z = z}));
+    };
+    return {.min = at(x0, y0, z0), .max = at(x1, y1, z1)};
+}
+
+std::vector<std::byte> payload_of(std::initializer_list<std::uint8_t> bytes) {
+    std::vector<std::byte> out;
+    out.reserve(bytes.size());
+    for (const auto b : bytes) {
+        out.push_back(static_cast<std::byte>(b));
+    }
+    return out;
+}
+
+ws::terrain_store::EditRequest edit_in(spatial::WorldBox bounds) {
+    return {.author = 0, .kind = 0, .bounds = bounds, .payload = {}};
+}
+
+std::vector<std::uint64_t> sequences(const std::vector<ws::terrain_store::EditRecord>& edits) {
+    std::vector<std::uint64_t> out;
+    out.reserve(edits.size());
+    for (const auto& e : edits) {
+        out.push_back(e.sequence);
+    }
+    return out;
+}
+
 TerrainStore memory_store() {
     return unwrap(TerrainStore::create_in_memory(first_planet()));
 }
@@ -69,7 +102,10 @@ TEST_CASE("terrain store records its planet", "[terrain_store]") {
     CHECK(stats.schema_version == ws::terrain_store::schema_version);
     CHECK(stats.chunk_count == 0);
     CHECK(stats.database_bytes > 0);
-    CHECK_THAT(store.describe(), Catch::Matchers::ContainsSubstring("schema v1, 0 chunks"));
+    CHECK(stats.edit_count == 0);
+    CHECK_THAT(store.describe(),
+               Catch::Matchers::ContainsSubstring(std::format("schema v{}, 0 chunks, 0 edits",
+                                                              ws::terrain_store::schema_version)));
 }
 
 TEST_CASE("terrain store puts, replaces, gets and erases chunks", "[terrain_store]") {
@@ -236,4 +272,128 @@ TEST_CASE("terrain store is safe to share between threads", "[terrain_store]") {
     workers.clear();
     CHECK(failures == 0);
     CHECK(unwrap(store.stats()).chunk_count == 200);
+}
+
+TEST_CASE("terrain store appends and reads back edits", "[terrain_store][edits]") {
+    auto store = memory_store();
+    CHECK(unwrap(store.latest_edit_sequence()) == 0);
+    CHECK_FALSE(unwrap(store.get_edit(1)).has_value());
+
+    const ws::terrain_store::EditRequest request{.author = 42,
+                                                 .kind = 3,
+                                                 .bounds = box_m(store, 1, 1, 1, 2, 2, 2),
+                                                 .payload = payload_of({1, 2, 3})};
+    CHECK(unwrap(store.append_edit(request)) == 1);
+    CHECK(unwrap(store.append_edit(request)) == 2);
+    CHECK(unwrap(store.latest_edit_sequence()) == 2);
+    CHECK(unwrap(store.stats()).edit_count == 2);
+
+    const auto edit = unwrap(unwrap(store.get_edit(2)));
+    CHECK(edit.sequence == 2);
+    CHECK(edit.author == 42);
+    CHECK(edit.kind == 3);
+    CHECK(edit.bounds == request.bounds);
+    CHECK(edit.payload == request.payload);
+    CHECK(edit.recorded_at_ms > 0);
+    CHECK_FALSE(unwrap(store.get_edit(0)).has_value());
+    CHECK_FALSE(unwrap(store.get_edit(3)).has_value());
+}
+
+TEST_CASE("terrain store refuses edits it cannot place", "[terrain_store][edits]") {
+    auto store = memory_store();
+    auto code_of = [&store](const ws::terrain_store::EditRequest& request) {
+        auto result = store.append_edit(request);
+        REQUIRE_FALSE(result);
+        return result.error().code;
+    };
+    CHECK(code_of(edit_in(box_m(store, 1, 1, 1, 1, 2, 2))) == ws::ErrorCode::InvalidArgument);
+    CHECK(code_of(edit_in(box_m(store, -10, 0, 0, -1, 1, 1))) == ws::ErrorCode::OutOfRange);
+    CHECK(code_of({.author = 0,
+                   .kind = 0,
+                   .bounds = box_m(store, 1, 1, 1, 2, 2, 2),
+                   .payload = std::vector<std::byte>(ws::terrain_store::max_edit_payload + 1)}) ==
+          ws::ErrorCode::InvalidArgument);
+    CHECK(unwrap(store.latest_edit_sequence()) == 0);
+}
+
+TEST_CASE("terrain store finds exactly the edits that reach a chunk", "[terrain_store][edits]") {
+    auto store = memory_store();
+    const auto& layout = store.layout();
+    const auto chunk_at_m = [&](double x, double y, double z, std::uint8_t depth) {
+        return unwrap(layout.chunk_at(box_m(store, x, y, z, x + 1, y + 1, z + 1).min, depth));
+    };
+    // Finest chunks are 8 m and the next depth up 16 m, all aligned to the root's corner.
+    const auto small = unwrap(store.append_edit(edit_in(box_m(store, 1, 1, 1, 2, 2, 2))));
+    // Spans three 8 m chunks along x but only two 16 m cells, so it is indexed one depth up.
+    const auto wide = unwrap(store.append_edit(edit_in(box_m(store, 1, 1, 1, 17, 2, 2))));
+    // Covers much of the planet, so it is indexed near the root.
+    const auto huge =
+        unwrap(store.append_edit(edit_in(box_m(store, 0, 0, 0, 20000, 20000, 20000))));
+
+    const auto first = chunk_at_m(0, 0, 0, 12);
+    CHECK(sequences(unwrap(store.edits_affecting(first, 0))) == std::vector{small, wide, huge});
+    CHECK(sequences(unwrap(store.edits_affecting(first, small))) == std::vector{wide, huge});
+    CHECK(unwrap(store.edits_affecting(first, huge)).empty());
+
+    // In the index cell of the wide edit but beyond its bounds.
+    CHECK(sequences(unwrap(store.edits_affecting(chunk_at_m(24, 0, 0, 12), 0))) ==
+          std::vector{huge});
+    CHECK(sequences(unwrap(store.edits_affecting(chunk_at_m(16, 0, 0, 12), 0))) ==
+          std::vector{wide, huge});
+
+    // A coarse chunk sees the edits of every chunk inside it.
+    CHECK(sequences(unwrap(store.edits_affecting(chunk_at_m(0, 0, 0, 8), 0))) ==
+          std::vector{small, wide, huge});
+    CHECK(sequences(unwrap(store.edits_affecting(spatial::CellKey::root(), 0))) ==
+          std::vector{small, wide, huge});
+
+    // Far from everything but the huge edit.
+    CHECK(sequences(unwrap(store.edits_affecting(chunk_at_m(30000, 30000, 30000, 12), 0))).empty());
+
+    CHECK_FALSE(store.edits_affecting(key_at(13, 0, 0, 0), 0));
+}
+
+TEST_CASE("terrain store never reuses an edit sequence", "[terrain_store][edits]") {
+    const ws::testing::TempDir dir{"terrain_store_sequence"};
+    const auto file = dir.path() / "planet.wsterrain";
+    {
+        auto store = unwrap(TerrainStore::create(file, first_planet()));
+        for (int i = 0; i < 3; ++i) {
+            REQUIRE(store.append_edit(edit_in(box_m(store, 1, 1, 1, 2, 2, 2))));
+        }
+    }
+    REQUIRE(raw(file).execute("DELETE FROM edits WHERE sequence = 3"));
+
+    auto store = unwrap(TerrainStore::open(file));
+    CHECK(unwrap(store.latest_edit_sequence()) == 3);
+    CHECK(unwrap(store.append_edit(edit_in(box_m(store, 1, 1, 1, 2, 2, 2)))) == 4);
+    CHECK(unwrap(store.stats()).edit_count == 3);
+}
+
+TEST_CASE("terrain store migrates a schema v1 file", "[terrain_store][migration]") {
+    const ws::testing::TempDir dir{"terrain_store_migrate"};
+    const auto file = dir.path() / "planet.wsterrain";
+    {
+        // What schema v1 wrote: the planet and chunks, no edit log.
+        auto db = unwrap(ws::sqlite::Database::open(file));
+        REQUIRE(db.execute(R"sql(
+            PRAGMA application_id = 1465078866;
+            CREATE TABLE planet (
+                id INTEGER PRIMARY KEY CHECK (id = 1), centre_x INTEGER NOT NULL,
+                centre_y INTEGER NOT NULL, centre_z INTEGER NOT NULL,
+                root_exponent INTEGER NOT NULL, leaf_depth INTEGER NOT NULL,
+                chunk_log2 INTEGER NOT NULL, seed INTEGER NOT NULL) STRICT;
+            CREATE TABLE chunks (
+                key BLOB PRIMARY KEY CHECK (length(key) = 16), generator INTEGER NOT NULL,
+                edit_sequence INTEGER NOT NULL, data BLOB NOT NULL) STRICT;
+            INSERT INTO planet VALUES (1, 0, 0, 0, 31, 17, 5, 7);
+        )sql"));
+        REQUIRE(db.set_user_version(1));
+    }
+
+    auto store = unwrap(TerrainStore::open(file));
+    CHECK(unwrap(store.stats()).schema_version == ws::terrain_store::schema_version);
+    CHECK(store.planet().seed == 7);
+    CHECK(store.planet().frame == first_planet().frame);
+    CHECK(unwrap(store.append_edit(edit_in(box_m(store, 1, 1, 1, 2, 2, 2)))) == 1);
 }
