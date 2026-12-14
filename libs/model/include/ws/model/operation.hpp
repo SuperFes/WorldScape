@@ -1,9 +1,11 @@
 #pragma once
 
 #include <ws/model/shape.hpp>
+#include <ws/model/surface_loop.hpp>
 #include <ws/terrain/sample.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <variant>
 
 namespace ws::model {
@@ -71,7 +73,25 @@ struct Paint {
     friend bool operator==(const Paint&, const Paint&) = default;
 };
 
-using Operation = std::variant<ShapeOp, Displace, Paint>;
+// Raises the ground inside a loop on the surface by `height` metres, or lowers it for a negative
+// height, easing in across each vertex's width (metres along the reference sphere) centred on
+// the loop: sculpting a region up or down. It acts fully on ground within `band` metres of the
+// reference radius and fades out over a second band beyond, so ground far above or below is
+// left alone.
+struct Uplift {
+    std::shared_ptr<const SurfaceLoop> loop;
+    double height = 0.0;
+    double reference_radius = 1.0;
+    double band = 1.0;
+
+    friend bool operator==(const Uplift& a, const Uplift& b) noexcept {
+        const bool same_loop = a.loop == b.loop || (a.loop && b.loop && *a.loop == *b.loop);
+        return same_loop && a.height == b.height && a.reference_radius == b.reference_radius &&
+               a.band == b.band;
+    }
+};
+
+using Operation = std::variant<ShapeOp, Displace, Paint, Uplift>;
 
 // Finite parameters within their meaningful ranges; solid-making operations carry a solid
 // material.

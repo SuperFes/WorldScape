@@ -1,5 +1,7 @@
 #include <ws/model/operation_codec.hpp>
 
+#include "support/loops.hpp"
+
 #include <ws/testing/unwrap.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -36,6 +38,10 @@ std::vector<Operation> samples() {
                  .reference_radius = 12500.0},
         Paint{.shape = Capsule{.a = {}, .b = {.x = 1, .y = 1, .z = 1}, .radius = 0.5},
               .material = 65535},
+        Uplift{.loop = test::ring({.x = 0.3, .y = -0.2, .z = 1.0}, 0.05, 9, 17.5),
+               .height = -123.25,
+               .reference_radius = 12500.0,
+               .band = 1000.0},
     };
 }
 
@@ -59,6 +65,7 @@ TEST_CASE("each operation type has its own kind", "[model][codec]") {
     CHECK(unwrap(encode(ops[0])).kind == OperationKind::Boolean);
     CHECK(unwrap(encode(ops[3])).kind == OperationKind::Displace);
     CHECK(unwrap(encode(ops[4])).kind == OperationKind::Paint);
+    CHECK(unwrap(encode(ops[5])).kind == OperationKind::Uplift);
 }
 
 TEST_CASE("the payload layout is fixed", "[model][codec]") {
@@ -123,4 +130,25 @@ TEST_CASE("operation decoding classifies what it refuses", "[model][codec]") {
         }
         CHECK(code_of(kind, broken) == ws::ErrorCode::Corrupt);
     }
+}
+
+TEST_CASE("uplift decoding refuses loops it cannot hold", "[model][codec]") {
+    const auto uplift = unwrap(encode(samples()[5]));
+    const auto kind = static_cast<std::uint16_t>(uplift.kind);
+    // version, three doubles, then the vertex count.
+    constexpr std::size_t count_at = 1 + (3 * 8);
+
+    auto huge = uplift.payload;
+    huge[count_at + 3] = std::byte{0x40};
+    CHECK(code_of(kind, huge) == ws::ErrorCode::Parse);
+
+    auto two = uplift.payload;
+    two[count_at] = std::byte{2};
+    two.resize(count_at + 4 + (std::size_t{2} * 32));
+    CHECK(code_of(kind, two) == ws::ErrorCode::Corrupt);
+
+    auto stretched = uplift.payload;
+    // The first vertex's x, doubled, is no longer a unit vector.
+    stretched[count_at + 4 + 7] = std::byte{0x40};
+    CHECK(code_of(kind, stretched) == ws::ErrorCode::Corrupt);
 }

@@ -2,11 +2,14 @@
 
 #include "overloaded.hpp"
 
+#include <ws/dmath/math.hpp>
 #include <ws/dmath/vec3.hpp>
 #include <ws/noise/fractal.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
+#include <optional>
 
 namespace ws::model {
 
@@ -50,11 +53,96 @@ double height(const Displace& d, const Vec3& p, double spacing) noexcept {
     return scale * noise::fbm(d.seed, fractal, q.x, q.y, q.z, cutoff);
 }
 
+double smoothstep(double t) noexcept {
+    return t * t * (3.0 - (2.0 * t));
+}
+
+// Full within the band of the reference radius, easing out to nothing over a second band.
+double band_weight(const Uplift& o, double r) noexcept {
+    const double off = std::abs(r - o.reference_radius);
+    if (off <= o.band) {
+        return 1.0;
+    }
+    if (off >= 2.0 * o.band) {
+        return 0.0;
+    }
+    return smoothstep((2.0 * o.band - off) / o.band);
+}
+
+// Angular radius of the cone from the planet's centre holding the box, pi when it holds the
+// centre, with a margin for rounding.
+double cone_angle(const Box& box, const Vec3& centre) noexcept {
+    const double half = 0.5 * dmath::length(box.max - box.min);
+    const double out = dmath::length(centre);
+    if (!(out > half) || !std::isfinite(half)) {
+        return std::numbers::pi;
+    }
+    return dmath::atan2(half, std::sqrt((out * out) - (half * half))) + 1e-9;
+}
+
+Evaluator::UpliftRegion prepare(const Uplift& o, const Box& region) {
+    const SurfaceLoop& loop = *o.loop;
+    const Vec3 middle = (region.min + region.max) * 0.5;
+    const double cone = cone_angle(region, middle);
+    if (cone >= std::numbers::pi) {
+        std::vector<std::uint32_t> all(loop.edge_count());
+        for (std::size_t e = 0; e < all.size(); ++e) {
+            all[e] = static_cast<std::uint32_t>(e);
+        }
+        return {.settled = false, .inside = false, .edges = std::move(all)};
+    }
+    const Vec3 axis = dmath::normalized(middle);
+    const SurfaceLoop::Nearest from_axis = loop.nearest(axis);
+    const double gap = std::abs(from_axis.signed_angle);
+    // Farther than the widest easing from every point of the region: inside or out throughout.
+    if (gap - cone > loop.max_width() / o.reference_radius) {
+        return {.settled = true, .inside = from_axis.signed_angle < 0.0, .edges = {}};
+    }
+    // No point in the cone is farther than gap + cone from the loop, so its nearest edge lies
+    // within gap + 2 cone of the axis.
+    return {.settled = false,
+            .inside = false,
+            .edges = loop.edges_within(axis, gap + (2.0 * cone) + 1e-9)};
+}
+
+double uplift_height(const Uplift& o, const Evaluator::UpliftRegion& region, const Vec3& p) {
+    const double r = dmath::length(p);
+    const double weight = band_weight(o, r);
+    if (weight == 0.0) {
+        return 0.0;
+    }
+    double ease = 0.0;
+    if (region.settled) {
+        ease = region.inside ? 1.0 : 0.0;
+    } else {
+        const SurfaceLoop::Nearest n = o.loop->nearest(dmath::normalized(p), region.edges);
+        const double t =
+            std::clamp(0.5 - ((n.signed_angle * o.reference_radius) / n.width), 0.0, 1.0);
+        ease = smoothstep(t);
+    }
+    return o.height * ease * weight;
+}
+
 } // namespace
 
 FieldSample evaluate(std::span<const Operation> ops, const Vec3& p, double spacing) {
+    return Evaluator(ops, Box{.min = p, .max = p})(p, spacing);
+}
+
+Evaluator::Evaluator(std::span<const Operation> ops, const Box& region)
+    : ops_(ops.begin(), ops.end()) {
+    regions_.reserve(ops_.size());
+    for (const Operation& op : ops_) {
+        const auto* uplift = std::get_if<Uplift>(&op);
+        regions_.push_back(uplift != nullptr ? std::optional{prepare(*uplift, region)}
+                                             : std::nullopt);
+    }
+}
+
+FieldSample Evaluator::operator()(const Vec3& p, double spacing) const {
     FieldSample s;
-    for (const Operation& op : ops) {
+    for (std::size_t i = 0; i < ops_.size(); ++i) {
+        const Operation& op = ops_[i];
         std::visit(Overloaded{
                        [&](const ShapeOp& o) {
                            const double d = distance(o.shape, p);
@@ -79,6 +167,7 @@ FieldSample evaluate(std::span<const Operation> ops, const Vec3& p, double spaci
                                s.material = o.material;
                            }
                        },
+                       [&](const Uplift& o) { s.distance -= uplift_height(o, *regions_[i], p); },
                    },
                    op);
     }
@@ -122,6 +211,12 @@ FieldBound bound(std::span<const Operation> ops, const Box& box) {
                         b.material = o.material;
                     } else if (r.lo <= 0.0) {
                         b.material.reset();
+                    }
+                },
+                [&](const Uplift& o) {
+                    if (influence(o).intersects(box)) {
+                        f = Interval{.lo = f.lo - std::max(o.height, 0.0),
+                                     .hi = f.hi - std::min(o.height, 0.0)};
                     }
                 },
             },

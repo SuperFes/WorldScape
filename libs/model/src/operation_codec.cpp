@@ -6,6 +6,7 @@
 
 #include <bit>
 #include <format>
+#include <memory>
 #include <optional>
 
 namespace ws::model {
@@ -84,6 +85,8 @@ public:
     }
 
     // Parse for running short, Corrupt for an unknown shape or bytes left over.
+    [[nodiscard]] std::size_t remaining() const noexcept { return reader_.remaining(); }
+
     [[nodiscard]] Status finish() const {
         if (error_) {
             return std::unexpected{*error_};
@@ -103,6 +106,77 @@ private:
     bool bad_tag_ = false;
 };
 
+OperationKind write_body(ByteWriter& w, const Operation& op) {
+    return std::visit(Overloaded{
+                          [&](const ShapeOp& o) {
+                              w.write(static_cast<std::uint8_t>(o.combine));
+                              w.write(o.material);
+                              write_f64(w, o.blend);
+                              write_shape(w, o.shape);
+                              return OperationKind::Boolean;
+                          },
+                          [&](const Displace& o) {
+                              w.write(static_cast<std::uint8_t>(o.anchor));
+                              w.write(static_cast<std::uint8_t>(o.pattern));
+                              w.write(static_cast<std::uint8_t>(o.octaves));
+                              w.write(o.seed);
+                              write_f64(w, o.amplitude);
+                              write_f64(w, o.wavelength);
+                              write_f64(w, o.gain);
+                              write_f64(w, o.reference_radius);
+                              return OperationKind::Displace;
+                          },
+                          [&](const Paint& o) {
+                              w.write(o.material);
+                              write_shape(w, o.shape);
+                              return OperationKind::Paint;
+                          },
+                          [&](const Uplift& o) {
+                              write_f64(w, o.height);
+                              write_f64(w, o.reference_radius);
+                              write_f64(w, o.band);
+                              const auto vertices = o.loop->vertices();
+                              w.write(static_cast<std::uint32_t>(vertices.size()));
+                              for (const SurfaceLoop::Vertex& v : vertices) {
+                                  write_vec(w, v.direction);
+                                  write_f64(w, v.width);
+                              }
+                              return OperationKind::Uplift;
+                          },
+                      },
+                      op);
+}
+
+// Everything but the version; the count is checked against the bytes left before anything is
+// allocated for it.
+Result<Uplift> decode_uplift(Reader& r) {
+    constexpr std::size_t vertex_bytes = 4 * sizeof(std::uint64_t);
+    Uplift o;
+    o.height = r.f64();
+    o.reference_radius = r.f64();
+    o.band = r.f64();
+    const auto count = r.read<std::uint32_t>();
+    if (auto read = r.finish(); !read && read.error().code == ErrorCode::Parse) {
+        return std::unexpected{std::move(read.error())};
+    }
+    if (count > r.remaining() / vertex_bytes) {
+        return make_error(ErrorCode::Parse, "uplift loop is cut short");
+    }
+    std::vector<SurfaceLoop::Vertex> vertices;
+    vertices.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const Vec3 direction = r.vec();
+        vertices.push_back({.direction = direction, .width = r.f64()});
+    }
+    auto loop = SurfaceLoop::create(std::move(vertices));
+    if (!loop) {
+        return make_error(ErrorCode::Corrupt,
+                          std::format("uplift loop is not valid: {}", loop.error().message));
+    }
+    o.loop = std::make_shared<const SurfaceLoop>(std::move(*loop));
+    return o;
+}
+
 } // namespace
 
 Result<EncodedOperation> encode(const Operation& op) {
@@ -111,32 +185,7 @@ Result<EncodedOperation> encode(const Operation& op) {
     }
     ByteWriter w;
     w.write(operation_format_version);
-    const OperationKind kind = std::visit(Overloaded{
-                                              [&](const ShapeOp& o) {
-                                                  w.write(static_cast<std::uint8_t>(o.combine));
-                                                  w.write(o.material);
-                                                  write_f64(w, o.blend);
-                                                  write_shape(w, o.shape);
-                                                  return OperationKind::Boolean;
-                                              },
-                                              [&](const Displace& o) {
-                                                  w.write(static_cast<std::uint8_t>(o.anchor));
-                                                  w.write(static_cast<std::uint8_t>(o.pattern));
-                                                  w.write(static_cast<std::uint8_t>(o.octaves));
-                                                  w.write(o.seed);
-                                                  write_f64(w, o.amplitude);
-                                                  write_f64(w, o.wavelength);
-                                                  write_f64(w, o.gain);
-                                                  write_f64(w, o.reference_radius);
-                                                  return OperationKind::Displace;
-                                              },
-                                              [&](const Paint& o) {
-                                                  w.write(o.material);
-                                                  write_shape(w, o.shape);
-                                                  return OperationKind::Paint;
-                                              },
-                                          },
-                                          op);
+    const OperationKind kind = write_body(w, op);
     return EncodedOperation{.kind = kind, .payload = std::move(w).take()};
 }
 
@@ -175,6 +224,14 @@ Result<Operation> decode(std::uint16_t kind, std::span<const std::byte> payload)
     case OperationKind::Paint: {
         const auto material = r.read<terrain::MaterialId>();
         op = Paint{.shape = r.shape(), .material = material};
+        break;
+    }
+    case OperationKind::Uplift: {
+        auto uplift = decode_uplift(r);
+        if (!uplift) {
+            return std::unexpected{std::move(uplift.error())};
+        }
+        op = std::move(*uplift);
         break;
     }
     default:

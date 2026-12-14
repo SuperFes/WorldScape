@@ -1,5 +1,7 @@
 #include <ws/model/evaluate.hpp>
 
+#include "support/loops.hpp"
+
 #include <ws/dmath/math.hpp>
 #include <ws/dmath/random.hpp>
 #include <ws/dmath/vec3.hpp>
@@ -38,6 +40,14 @@ Displace hills() {
                     .octaves = 8,
                     .gain = 0.5,
                     .reference_radius = radius};
+}
+
+// A plateau 0.1 rad (100 m) across the top of the planet, 30 m high with 20 m easing.
+Uplift plateau(double height = 30.0) {
+    return Uplift{.loop = test::ring({.z = 1.0}, 0.1, 48, 20.0),
+                  .height = height,
+                  .reference_radius = radius,
+                  .band = 80.0};
 }
 
 Vec3 at_radius(Vec3 direction, double r) {
@@ -171,6 +181,56 @@ TEST_CASE("painting changes material, never shape", "[model][evaluate]") {
     CHECK(evaluate(ops, {10, 0, 950}, 0.0).material == rock);
 }
 
+TEST_CASE("uplifts raise the ground inside their loop and ease across its width",
+          "[model][evaluate]") {
+    const std::vector<Operation> flat{planet()};
+    const std::vector<Operation> raised{planet(), plateau()};
+    const auto height_at = [&](double angle) {
+        const Vec3 p = at_radius({.x = ws::dmath::sin(angle), .z = ws::dmath::cos(angle)}, radius);
+        return evaluate(flat, p, 0.0).distance - evaluate(raised, p, 0.0).distance;
+    };
+    CHECK(height_at(0.0) == Approx(30.0));
+    CHECK(height_at(0.08) == Approx(30.0));
+    // Halfway up at the loop, nothing beyond half the width outside it. The loop is a polygon, so
+    // test across one of its vertices, which lie at exactly 0.1 rad.
+    CHECK(height_at(0.1) == Approx(15.0));
+    CHECK(height_at(0.1 + (10.5 / radius)) == 0.0);
+    CHECK(height_at(0.3) == 0.0);
+
+    // Lowering by a negative height, and nothing far above or below the band.
+    const std::vector<Operation> lowered{planet(), plateau(-30.0)};
+    const Vec3 top{.z = radius};
+    CHECK(evaluate(lowered, top, 0.0).distance == Approx(30.0));
+    CHECK(evaluate(raised, Vec3{.z = radius + 200.0}, 0.0).distance ==
+          evaluate(flat, Vec3{.z = radius + 200.0}, 0.0).distance);
+    CHECK(evaluate(raised, Vec3{.z = radius - 200.0}, 0.0).distance ==
+          evaluate(flat, Vec3{.z = radius - 200.0}, 0.0).distance);
+    // Raised ground keeps the material it rose from.
+    CHECK(evaluate(raised, Vec3{.z = radius + 20.0}, 0.0).material == rock);
+}
+
+TEST_CASE("a prepared region evaluates exactly like each point", "[model][evaluate]") {
+    const std::vector<Operation> ops{planet(), hills(), plateau(),
+                                     Uplift{.loop = test::ring({.x = 0.1, .z = 1.0}, 0.03, 7, 35.0),
+                                            .height = -12.0,
+                                            .reference_radius = radius,
+                                            .band = 80.0}};
+    ws::dmath::Rng rng{19};
+    for (int i = 0; i < 60; ++i) {
+        const Vec3 c =
+            at_radius({.x = rng.uniform(-0.15, 0.15), .y = rng.uniform(-0.15, 0.15), .z = 1.0},
+                      radius + rng.uniform(-40.0, 40.0));
+        const Box box = Box{.min = c, .max = c}.expanded(rng.uniform(0.5, 40.0));
+        const Evaluator field(ops, box);
+        for (int j = 0; j < 50; ++j) {
+            const Vec3 p{.x = rng.uniform(box.min.x, box.max.x),
+                         .y = rng.uniform(box.min.y, box.max.y),
+                         .z = rng.uniform(box.min.z, box.max.z)};
+            REQUIRE(field(p, 1.0) == evaluate(ops, p, 1.0));
+        }
+    }
+}
+
 TEST_CASE("bounds contain every evaluation in the box", "[model][evaluate]") {
     Displace ridges = hills();
     ridges.pattern = Pattern::Ridged;
@@ -190,6 +250,8 @@ TEST_CASE("bounds contain every evaluation in the box", "[model][evaluate]") {
                 .material = soil},
         Paint{.shape = Sphere{.centre = {.x = 0, .y = 0, .z = 950}, .radius = 60.0},
               .material = ore},
+        plateau(),
+        plateau(-45.0),
     };
     ws::dmath::Rng rng{33};
     int certain = 0;
@@ -238,6 +300,17 @@ TEST_CASE("operations are checked and know their reach", "[model][operation]") {
     d.gain = 1.5;
     CHECK_FALSE(is_valid(d));
     CHECK_FALSE(is_valid(Paint{.shape = Sphere{}, .material = ws::terrain::material_none}));
+    CHECK(is_valid(plateau()));
+    Uplift u = plateau();
+    u.loop = nullptr;
+    CHECK_FALSE(is_valid(u));
+    u = plateau();
+    u.band = 0.0;
+    CHECK_FALSE(is_valid(u));
+    u = plateau();
+    u.height = nan;
+    CHECK_FALSE(is_valid(u));
+    CHECK(reach(plateau(-45.0)) == 45.0);
 
     const ShapeOp cut{.shape = Sphere{.centre = {.x = 10, .y = 0, .z = 0}, .radius = 2.0},
                       .combine = Combine::Subtract,
@@ -246,6 +319,20 @@ TEST_CASE("operations are checked and know their reach", "[model][operation]") {
                                 .max = {.x = 13.25, .y = 3.25, .z = 3.25}});
     CHECK(influence(Operation{hills()}).is_everywhere());
     CHECK(influence(ShapeOp{.shape = Sphere{}, .combine = Combine::Intersect}).is_everywhere());
+
+    // A loop around the top acts in a shell cut to its cap: within 0.12 rad of the pole and 160 m
+    // of the radius.
+    const Box top = influence(plateau());
+    CHECK(top.max.z == Approx(radius + 160.0));
+    CHECK(top.min.z == Approx((radius - 160.0) * ws::dmath::cos(0.12)));
+    CHECK(top.max.x == Approx((radius + 160.0) * ws::dmath::sin(0.12)));
+    CHECK(top.min.x == Approx(-top.max.x));
+    // Clockwise, the loop raises all but the cap, which no box short of everywhere holds.
+    Uplift around = plateau();
+    std::vector<SurfaceLoop::Vertex> v(around.loop->vertices().rbegin(),
+                                       around.loop->vertices().rend());
+    around.loop = std::make_shared<const SurfaceLoop>(SurfaceLoop::create(std::move(v)).value());
+    CHECK(influence(around).is_everywhere());
 }
 
 TEST_CASE("outside its influence an operation changes only far distances", "[model][operation]") {
@@ -258,10 +345,16 @@ TEST_CASE("outside its influence an operation changes only far distances", "[mod
         const double blend = rng.uniform(0.0, 20.0);
         const auto combine = (i % 2 == 0) ? Combine::Add : Combine::Subtract;
         const Operation op =
-            ShapeOp{.shape = Sphere{.centre = {.x = cx, .y = cy, .z = cz}, .radius = r},
-                    .combine = combine,
-                    .blend = blend,
-                    .material = soil};
+            i % 3 == 2 ? Operation{Uplift{.loop = test::ring({.x = cx, .y = cy, .z = cz},
+                                                             r / radius, 5 + (i % 7), blend + 1.0),
+                                          .height = (i % 2 == 0) ? r : -r,
+                                          .reference_radius = radius,
+                                          .band = 2.0 * r}}
+                       : Operation{ShapeOp{
+                             .shape = Sphere{.centre = {.x = cx, .y = cy, .z = cz}, .radius = r},
+                             .combine = combine,
+                             .blend = blend,
+                             .material = soil}};
         const Box reach = influence(op);
         const std::vector<Operation> before{planet(), hills()};
         const std::vector<Operation> after{planet(), hills(), op};

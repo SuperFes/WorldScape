@@ -18,12 +18,15 @@ namespace ws::model {
 //   Displace: version, u8 anchor, u8 pattern, u8 octaves, u64 seed, f64 amplitude, wavelength,
 //             gain, reference radius
 //   Paint:    version, u16 material, shape
+//   Uplift:   version, f64 height, reference radius, band, u32 vertex count, then per vertex
+//             f64 direction xyz, width
 //
 // Doubles are written as their IEEE bits, so a decoded operation is the one encoded, bit for bit.
 enum class OperationKind : std::uint8_t {
     Boolean = 1,
     Displace = 2,
     Paint = 3,
+    Uplift = 4,
 };
 
 inline constexpr std::uint8_t operation_format_version = 1;

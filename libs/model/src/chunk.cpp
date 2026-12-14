@@ -99,6 +99,7 @@ Result<terrain::ChunkSamples> sample_chunk(const terrain::ChunkLayout& layout, s
             terrain::Sample{.distance = terrain::distance_min, .material = *range.material});
     }
 
+    const Evaluator field(active, frame->samples);
     const Vec3 origin = frame->samples.min;
     std::vector<terrain::Sample> samples(terrain::chunk_volume);
     for (unsigned z = 0; z < terrain::chunk_edge; ++z) {
@@ -108,7 +109,7 @@ Result<terrain::ChunkSamples> sample_chunk(const terrain::ChunkLayout& layout, s
                                               .y = static_cast<double>(y),
                                               .z = static_cast<double>(z)} *
                                          spacing);
-                const FieldSample f = evaluate(active, p, spacing);
+                const FieldSample f = field(p, spacing);
                 const terrain::Distance d = terrain::quantize_distance(f.distance / spacing);
                 samples[terrain::ChunkSamples::index(x, y, z)] = terrain::Sample{
                     .distance = d, .material = d <= 0 ? f.material : terrain::material_none};

@@ -2,7 +2,11 @@
 
 #include "overloaded.hpp"
 
+#include <ws/dmath/math.hpp>
+
+#include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace ws::model {
 
@@ -16,6 +20,31 @@ bool non_negative(double v) noexcept {
 
 bool positive(double v) noexcept {
     return std::isfinite(v) && v > 0.0;
+}
+
+// The shell the uplift acts in, cut to the cap around its loop widened by the widest easing: on
+// each axis, the farthest any direction in the cap reaches, at whichever end of the shell is
+// farther along it.
+Box uplift_influence(const Uplift& o) {
+    const SurfaceLoop& loop = *o.loop;
+    const double cap = loop.cap_angle() + (loop.max_width() / o.reference_radius);
+    if (loop.cap_angle() >= std::numbers::pi || cap >= std::numbers::pi) {
+        return Box::everywhere();
+    }
+    const double inner = std::max(o.reference_radius - (2.0 * o.band), 0.0);
+    const double outer = o.reference_radius + (2.0 * o.band);
+    const Vec3& c = loop.cap_centre();
+    const auto axis = [&](double toward) {
+        const double angle = dmath::acos(std::clamp(toward, -1.0, 1.0));
+        const double most = dmath::cos(std::max(angle - cap, 0.0));
+        const double least = dmath::cos(std::min(angle + cap, std::numbers::pi));
+        return Interval{.lo = least <= 0.0 ? outer * least : inner * least,
+                        .hi = most >= 0.0 ? outer * most : inner * most};
+    };
+    const Interval x = axis(c.x);
+    const Interval y = axis(c.y);
+    const Interval z = axis(c.z);
+    return Box{.min = {.x = x.lo, .y = y.lo, .z = z.lo}, .max = {.x = x.hi, .y = y.hi, .z = z.hi}};
 }
 
 } // namespace
@@ -41,6 +70,10 @@ bool is_valid(const Operation& op) {
                           [](const Paint& o) {
                               return is_valid(o.shape) && o.material != terrain::material_none;
                           },
+                          [](const Uplift& o) {
+                              return o.loop != nullptr && std::isfinite(o.height) &&
+                                     positive(o.reference_radius) && positive(o.band);
+                          },
                       },
                       op);
 }
@@ -56,6 +89,7 @@ Box influence(const Operation& op) {
                           },
                           [](const Displace&) { return Box::everywhere(); },
                           [](const Paint& o) { return bounds(o.shape); },
+                          [](const Uplift& o) { return uplift_influence(o); },
                       },
                       op);
 }
@@ -66,6 +100,7 @@ double reach(const Operation& op) {
                           [](const ShapeOp& o) { return 1.25 * o.blend; },
                           [](const Displace& o) { return o.amplitude; },
                           [](const Paint&) { return 0.0; },
+                          [](const Uplift& o) { return std::abs(o.height); },
                       },
                       op);
 }

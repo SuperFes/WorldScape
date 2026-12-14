@@ -1,5 +1,7 @@
 #include <ws/model/chunk.hpp>
 
+#include "support/loops.hpp"
+
 #include <ws/dmath/random.hpp>
 #include <ws/dmath/vec3.hpp>
 #include <ws/model/evaluate.hpp>
@@ -154,6 +156,14 @@ TEST_CASE("leaving out distant operations never changes a chunk", "[model][chunk
                                  .combine = (i % 3 == 0) ? Combine::Subtract : Combine::Add,
                                  .blend = blend,
                                  .material = soil});
+        if (i % 10 == 5) {
+            ops.emplace_back(Uplift{.loop = test::ring(at, rng.uniform(0.005, 0.05),
+                                                       3 + static_cast<int>(rng.below(20)),
+                                                       rng.uniform(2.0, 30.0)),
+                                    .height = rng.uniform(-30.0, 30.0),
+                                    .reference_radius = radius,
+                                    .band = 80.0});
+        }
         if (i == 60) {
             Displace extra = hills();
             extra.seed = 99;
@@ -174,6 +184,30 @@ TEST_CASE("leaving out distant operations never changes a chunk", "[model][chunk
         CHECK(same(unwrap(sample_chunk(l, key, ops)), reference(l, key, ops)));
     }
     CHECK(narrowed > 0);
+}
+
+TEST_CASE("uplifted chunks hold the model's samples at every depth", "[model][chunk]") {
+    const auto l = layout();
+    std::vector<Operation> ops = world();
+    // A plateau a third of the planet across with a jagged edge, and a basin inside it.
+    ops.emplace_back(Uplift{.loop = test::ring({.x = 0.2, .y = 0.1, .z = 1.0}, 0.6, 11, 60.0),
+                            .height = 50.0,
+                            .reference_radius = radius,
+                            .band = 120.0});
+    ops.emplace_back(Uplift{.loop = test::ring({.x = 0.1, .y = 0.0, .z = 1.0}, 0.2, 6, 25.0),
+                            .height = -35.0,
+                            .reference_radius = radius,
+                            .band = 120.0});
+    // Chunks inside, outside and across both edges, coarse and fine.
+    for (const Vec3& direction :
+         {Vec3{.z = 1.0}, Vec3{.x = 0.75, .z = 1.0}, Vec3{.x = 0.3, .z = 1.0},
+          Vec3{.x = -1.0, .z = 0.2}, Vec3{.x = 0.62, .y = 0.1, .z = 1.0}}) {
+        for (const std::uint8_t depth : {std::uint8_t{2}, std::uint8_t{4}, l.finest_depth()}) {
+            const Vec3 up = ws::dmath::normalized(direction);
+            const auto key = chunk_at(l, up * (radius + 20.0), depth);
+            REQUIRE(same(unwrap(sample_chunk(l, key, ops)), reference(l, key, ops)));
+        }
+    }
 }
 
 TEST_CASE("material deep inside does not depend on distant carving", "[model][chunk]") {
