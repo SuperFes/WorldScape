@@ -4,9 +4,11 @@
 #include <ws/spatial/cell_key.hpp>
 #include <ws/spatial/units.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace ws::spatial {
 
@@ -21,6 +23,27 @@ struct WorldBox {
     }
 
     friend constexpr bool operator==(const WorldBox&, const WorldBox&) noexcept = default;
+};
+
+// The cells at one depth that a box overlaps: an inclusive index range on each axis.
+struct CellSpan {
+    std::uint8_t depth = 0;
+    std::uint64_t x0 = 0;
+    std::uint64_t x1 = 0;
+    std::uint64_t y0 = 0;
+    std::uint64_t y1 = 0;
+    std::uint64_t z0 = 0;
+    std::uint64_t z1 = 0;
+
+    // Cells along the longest axis.
+    [[nodiscard]] constexpr std::uint64_t widest() const noexcept {
+        return std::max({x1 - x0, y1 - y0, z1 - z0}) + 1;
+    }
+
+    // Every cell in the span, in key order; meant for small spans.
+    [[nodiscard]] std::vector<CellKey> keys() const;
+
+    friend constexpr bool operator==(const CellSpan&, const CellSpan&) noexcept = default;
 };
 
 // How much space a planet's octree must enclose and how finely it divides.
@@ -65,6 +88,10 @@ public:
 
     // The depth-`depth` cell containing `p`; nullopt outside the root box.
     [[nodiscard]] std::optional<CellKey> cell_at(WorldPos p, std::uint8_t depth) const;
+
+    // The depth-`depth` cells that `box` overlaps, clipped to the root; nullopt when the box is
+    // empty or entirely outside.
+    [[nodiscard]] std::optional<CellSpan> overlapping(WorldBox box, std::uint8_t depth) const;
 
     // One line for logs and reports.
     [[nodiscard]] std::string describe() const;

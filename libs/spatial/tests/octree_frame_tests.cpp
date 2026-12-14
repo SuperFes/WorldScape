@@ -4,9 +4,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <random>
+#include <vector>
 
 using namespace ws::spatial;
 using ws::ErrorCode;
@@ -144,4 +146,54 @@ TEST_CASE("frames accept only keys down to their leaf depth", "[spatial][frame]"
     const CellKey leaf = unwrap(f.cell_at(WorldPos{}, f.leaf_depth()));
     CHECK(f.accepts(leaf));
     CHECK_FALSE(f.accepts(unwrap(leaf.child(0))));
+}
+
+TEST_CASE("box overlap lists the cells a box touches", "[spatial][frame]") {
+    // A small frame: root edge 2^10 units centred on the origin, 8 levels.
+    const auto frame = unwrap(OctreeFrame::create({}, 10, 8));
+    const std::int64_t edge = frame.cell_edge(3); // 128 units; root spans [-512, 512)
+
+    SECTION("inside one cell") {
+        const WorldBox box{.min = {.x = 1, .y = 1, .z = 1}, .max = {.x = 2, .y = 2, .z = 2}};
+        const auto span = unwrap(frame.overlapping(box, 3));
+        CHECK(span == CellSpan{.depth = 3, .x0 = 4, .x1 = 4, .y0 = 4, .y1 = 4, .z0 = 4, .z1 = 4});
+        CHECK(span.widest() == 1);
+        CHECK(span.keys() == std::vector{unwrap(frame.cell_at({.x = 1, .y = 1, .z = 1}, 3))});
+    }
+    SECTION("half-open max does not reach the next cell") {
+        const WorldBox box{.min = {.x = 0, .y = 0, .z = 0},
+                           .max = {.x = edge, .y = edge, .z = edge}};
+        CHECK(unwrap(frame.overlapping(box, 3)).widest() == 1);
+        const WorldBox one_more{.min = {}, .max = {.x = edge + 1, .y = edge, .z = edge}};
+        const auto span = unwrap(frame.overlapping(one_more, 3));
+        CHECK(span.x1 == span.x0 + 1);
+        CHECK(span.keys().size() == 2);
+    }
+    SECTION("keys come out in key order and match each cell's bounds") {
+        const WorldBox box{.min = {.x = -200, .y = -10, .z = 100},
+                           .max = {.x = 50, .y = 300, .z = 140}};
+        const auto keys = unwrap(frame.overlapping(box, 3)).keys();
+        CHECK(std::ranges::is_sorted(keys));
+        CHECK(keys.size() == 3U * 4U * 2U); // x cells 2..4, y 3..6, z 4..5
+        for (const auto key : keys) {
+            const auto b = frame.bounds(key);
+            const bool touches = b.min.x < box.max.x && box.min.x < b.max.x &&
+                                 b.min.y < box.max.y && box.min.y < b.max.y &&
+                                 b.min.z < box.max.z && box.min.z < b.max.z;
+            CHECK(touches);
+        }
+    }
+    SECTION("clipped to the root") {
+        const WorldBox huge{.min = {.x = -100000, .y = -100000, .z = -100000},
+                            .max = {.x = 100000, .y = 100000, .z = 100000}};
+        CHECK(unwrap(frame.overlapping(huge, 3)) ==
+              CellSpan{.depth = 3, .x0 = 0, .x1 = 7, .y0 = 0, .y1 = 7, .z0 = 0, .z1 = 7});
+        CHECK(unwrap(frame.overlapping(huge, 0)).keys() == std::vector{CellKey::root()});
+    }
+    SECTION("empty or outside") {
+        CHECK_FALSE(frame.overlapping(
+            WorldBox{.min = {.x = 5, .y = 5, .z = 5}, .max = {.x = 5, .y = 6, .z = 6}}, 3));
+        CHECK_FALSE(frame.overlapping(
+            WorldBox{.min = {.x = 512, .y = 0, .z = 0}, .max = {.x = 600, .y = 1, .z = 1}}, 3));
+    }
 }

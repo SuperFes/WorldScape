@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <format>
+#include <vector>
 
 namespace ws::spatial {
 
@@ -126,6 +127,49 @@ std::optional<CellKey> OctreeFrame::cell_at(WorldPos p, std::uint8_t depth) cons
                                          .x = static_cast<std::uint64_t>(d.x) >> shift,
                                          .y = static_cast<std::uint64_t>(d.y) >> shift,
                                          .z = static_cast<std::uint64_t>(d.z) >> shift});
+}
+
+std::optional<CellSpan> OctreeFrame::overlapping(WorldBox box, std::uint8_t depth) const {
+    WS_ASSERT(depth <= leaf_depth_, "cell depth beyond the frame's leaf depth");
+    const WorldPos& r0 = root_box_.min;
+    const WorldPos& r1 = root_box_.max;
+    const WorldPos lo{.x = std::max(box.min.x, r0.x),
+                      .y = std::max(box.min.y, r0.y),
+                      .z = std::max(box.min.z, r0.z)};
+    const WorldPos hi{.x = std::min(box.max.x, r1.x),
+                      .y = std::min(box.max.y, r1.y),
+                      .z = std::min(box.max.z, r1.z)};
+    if (lo.x >= hi.x || lo.y >= hi.y || lo.z >= hi.z) {
+        return std::nullopt;
+    }
+    // Clipped to the root box, so every offset is in [0, 2^e) and cannot overflow; the box is
+    // half-open, so its last covered unit is hi - 1.
+    const auto shift = static_cast<unsigned>(root_exponent_ - depth);
+    auto index = [shift](std::int64_t v, std::int64_t origin) {
+        return static_cast<std::uint64_t>(v - origin) >> shift;
+    };
+    return CellSpan{.depth = depth,
+                    .x0 = index(lo.x, r0.x),
+                    .x1 = index(hi.x - 1, r0.x),
+                    .y0 = index(lo.y, r0.y),
+                    .y1 = index(hi.y - 1, r0.y),
+                    .z0 = index(lo.z, r0.z),
+                    .z1 = index(hi.z - 1, r0.z)};
+}
+
+std::vector<CellKey> CellSpan::keys() const {
+    std::vector<CellKey> out;
+    for (std::uint64_t z = z0; z <= z1; ++z) {
+        for (std::uint64_t y = y0; y <= y1; ++y) {
+            for (std::uint64_t x = x0; x <= x1; ++x) {
+                const auto key = CellKey::from_coord({.depth = depth, .x = x, .y = y, .z = z});
+                WS_ASSERT(key.has_value(), "cell span outside its depth");
+                out.push_back(*key);
+            }
+        }
+    }
+    std::ranges::sort(out);
+    return out;
 }
 
 std::string OctreeFrame::describe() const {
