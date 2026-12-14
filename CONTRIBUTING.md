@@ -47,8 +47,17 @@ which links the `ws_ext_*` target privately and exposes safe types. Pinned versi
 - **Checked integers.** Sizes, offsets and spatial keys use `ws::checked_*`.
 - **Static dispatch by default.** Virtual interfaces only where the set is open at runtime (modules,
   log sinks) and never per element in a hot loop.
-- **Determinism.** `-ffp-contract=off` everywhere; generation must give identical bits on every
-  platform and compiler.
+- **Determinism.** Generation must give identical bits on every platform and compiler:
+  - `-ffp-contract=off` everywhere; never fast-math.
+  - Transcendentals come from `ws::dmath` (`sin`, `exp`, `log`...), never `<cmath>`; `sqrt`,
+    `floor`, `round` and the basic operators are exact and fine.
+  - Randomness comes from `ws::dmath::hash` (position-keyed) or `ws::dmath::Rng`, never the
+    standard distributions, whose results are implementation-defined.
+  - Draw from an `Rng` once per statement: argument and operand evaluation order is unspecified,
+    and GCC and Clang really do differ.
+  - Each deterministic library pins a golden hash of its outputs; a change to it changes worlds.
+- **Assertions take one named condition.** `WS_ASSERT(octaves_ok, ...)` rather than a compound
+  expression, which clang-tidy flags inside the macro.
 - **Tests for everything**, landed in small steps that each build and pass. Take an expected value
   out of an optional or a `Result` with `ws::testing::unwrap`, not `*` after `REQUIRE`: clang-tidy
   cannot see through `REQUIRE`. Including it also makes a failed check on a `Result` print the
