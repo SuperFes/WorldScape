@@ -3,16 +3,20 @@ ws_add_library(world
         src/generation.cpp
         src/history.cpp
         src/map.cpp
+        src/relief.cpp
     DEPENDS
         ws::core
         ws::dmath
+        ws::geodesic
         ws::image
         ws::model
         ws::spatial
+        ws::tectonics
         ws::terrain
         ws::terrain_store)
 
 ws_add_tests(world
     tests/generation_tests.cpp
     tests/history_tests.cpp
-    tests/map_tests.cpp)
+    tests/map_tests.cpp
+    tests/relief_tests.cpp)

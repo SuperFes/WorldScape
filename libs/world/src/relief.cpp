@@ -1,0 +1,173 @@
+#include <ws/world/relief.hpp>
+
+#include <ws/core/assert.hpp>
+#include <ws/core/log.hpp>
+#include <ws/geodesic/contours.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <memory>
+#include <numbers>
+#include <optional>
+
+namespace ws::world {
+
+namespace {
+
+log::ChannelId channel() {
+    static const log::ChannelId id = log::channel("world.relief");
+    return id;
+}
+
+// Cells checked when settling each level's constant: enough to outvote any cell a dropped loop
+// left on the wrong side.
+constexpr std::size_t checked_cells = 257;
+
+// Easing widths in cells: narrow enough for the steepest slopes the simulation resolves, wide
+// enough that gentle ones ramp rather than terrace.
+constexpr double min_cells = 0.5;
+constexpr double max_cells = 16.0;
+
+struct Level {
+    std::vector<model::Uplift> uplifts;
+    // Plus one for an uplift raising the high side, minus one for one lowering the low side.
+    std::vector<int> signs;
+};
+
+// The loop as an uplift's outline, or nothing when simplification leaves no valid loop.
+std::optional<model::SurfaceLoop> outline(const geodesic::Contour& contour, double cell_angle,
+                                          double radius_m) {
+    const auto kept = geodesic::simplify(contour, 0.25 * cell_angle);
+    std::vector<model::SurfaceLoop::Vertex> vertices;
+    vertices.reserve(kept.size());
+    for (const std::size_t i : kept) {
+        const geodesic::ContourPoint& p = contour[i];
+        // Easing over the distance the ground takes to climb one interval there.
+        const double run = p.slope > 0.0 ? relief_interval_km / p.slope : max_cells * cell_angle;
+        const double angle = std::clamp(run, min_cells * cell_angle, max_cells * cell_angle);
+        vertices.push_back({.direction = p.direction, .width = angle * radius_m});
+    }
+    auto loop = model::SurfaceLoop::create(std::move(vertices));
+    if (!loop) {
+        return std::nullopt;
+    }
+    return std::move(*loop);
+}
+
+model::SurfaceLoop reversed(const model::SurfaceLoop& loop) {
+    std::vector<model::SurfaceLoop::Vertex> v(loop.vertices().rbegin(), loop.vertices().rend());
+    auto flipped = model::SurfaceLoop::create(std::move(v));
+    WS_ASSERT(flipped.has_value(), "a valid loop stays valid reversed");
+    return std::move(*flipped);
+}
+
+// Every contour loop at `level` as an uplift of one interval.
+Level sculpt_level(const geodesic::Grid& grid, std::span<const double> elevation, double level,
+                   double cell_angle, double radius_m, double interval_m, double band_m,
+                   Relief& relief) {
+    Level found;
+    for (const geodesic::Contour& contour : geodesic::contours(grid, elevation, level)) {
+        auto loop = outline(contour, cell_angle, radius_m);
+        if (!loop) {
+            ++relief.dropped_loops;
+            continue;
+        }
+        int sign = 1;
+        if (loop->enclosed_area() > 2.0 * std::numbers::pi) {
+            loop = reversed(*loop);
+            sign = -1;
+        }
+        relief.vertices += loop->edge_count();
+        found.signs.push_back(sign);
+        found.uplifts.push_back(
+            model::Uplift{.loop = std::make_shared<const model::SurfaceLoop>(std::move(*loop)),
+                          .height = sign * interval_m,
+                          .reference_radius = radius_m,
+                          .band = band_m});
+    }
+    return found;
+}
+
+// Above the level or not, less what the loops covering a cell say: the same everywhere the loops
+// are faithful, so the most common value is the level's constant.
+struct Residue {
+    std::vector<int> values;
+
+    [[nodiscard]] int most_common() const {
+        std::map<int, std::size_t> votes;
+        for (const int v : values) {
+            ++votes[v];
+        }
+        return std::ranges::max_element(votes, {}, [](const auto& v) { return v.second; })->first;
+    }
+};
+
+Residue residue_at(const geodesic::Grid& grid, std::span<const double> elevation, double level,
+                   const Level& found, std::size_t step) {
+    Residue r;
+    for (geodesic::CellId c = 0; c < grid.cell_count(); c += static_cast<geodesic::CellId>(step)) {
+        int covered = 0;
+        for (std::size_t i = 0; i < found.uplifts.size(); ++i) {
+            if (found.uplifts[i].loop->nearest(grid.centre(c)).signed_angle < 0.0) {
+                covered += found.signs[i];
+            }
+        }
+        r.values.push_back((elevation[c] >= level ? 1 : 0) - covered);
+    }
+    return r;
+}
+
+} // namespace
+
+Relief tectonic_relief(const tectonics::Simulation& simulation, double radius_m, double relief_m) {
+    const geodesic::Grid& grid = simulation.grid();
+    const std::size_t cells = grid.cell_count();
+    std::vector<double> elevation(cells);
+    double lowest = 0.0;
+    double highest = 0.0;
+    for (geodesic::CellId c = 0; c < cells; ++c) {
+        elevation[c] = simulation.elevation_km(c);
+        lowest = c == 0 ? elevation[c] : std::min(lowest, elevation[c]);
+        highest = c == 0 ? elevation[c] : std::max(highest, elevation[c]);
+    }
+    const double metres_per_km = relief_m / canonical_peak_km;
+    const double cell_angle = std::sqrt(4.0 * std::numbers::pi / static_cast<double>(cells));
+    const double base = std::floor(lowest / relief_interval_km) * relief_interval_km;
+    const std::size_t step = std::max<std::size_t>(1, cells / checked_cells);
+
+    Relief relief;
+    int constant_sum = 0;
+    std::size_t agree = 0;
+    std::size_t checked = 0;
+    for (std::size_t k = 1;; ++k) {
+        // Contours sit midway through each interval, where the easing is half done.
+        const double level = base + ((static_cast<double>(k) - 0.5) * relief_interval_km);
+        if (level >= highest) {
+            break;
+        }
+        ++relief.levels;
+        Level found = sculpt_level(grid, elevation, level, cell_angle, radius_m,
+                                   relief_interval_km * metres_per_km, relief_m, relief);
+        const Residue residue = residue_at(grid, elevation, level, found, step);
+        const int constant = residue.most_common();
+        constant_sum += constant;
+        agree += static_cast<std::size_t>(std::ranges::count(residue.values, constant));
+        checked += residue.values.size();
+        for (model::Uplift& u : found.uplifts) {
+            relief.uplifts.push_back(std::move(u));
+        }
+    }
+    relief.base_height_m =
+        (base + (relief_interval_km * static_cast<double>(constant_sum))) * metres_per_km;
+    relief.fidelity =
+        checked == 0 ? 1.0 : static_cast<double>(agree) / static_cast<double>(checked);
+    log::info(channel(),
+              "relief from {:.2f} to {:.2f} km: {} levels, {} uplifts of {} vertices, {} loops "
+              "dropped, {:.4f} of checked cells faithful",
+              lowest, highest, relief.levels, relief.uplifts.size(), relief.vertices,
+              relief.dropped_loops, relief.fidelity);
+    return relief;
+}
+
+} // namespace ws::world
