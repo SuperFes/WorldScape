@@ -145,7 +145,8 @@ Residue residue_at(const geodesic::Grid& grid, std::span<const double> elevation
 
 } // namespace
 
-Relief tectonic_relief(const tectonics::Simulation& simulation, double radius_m, double relief_m) {
+Relief tectonic_relief(const tectonics::Simulation& simulation, double radius_m, double relief_m,
+                       double sea_level_m) {
     const geodesic::Grid& grid = simulation.grid();
     const std::size_t cells = grid.cell_count();
     std::vector<double> elevation(cells);
@@ -158,7 +159,12 @@ Relief tectonic_relief(const tectonics::Simulation& simulation, double radius_m,
     }
     const double metres_per_km = relief_m / canonical_peak_km;
     const double cell_angle = std::sqrt(4.0 * std::numbers::pi / static_cast<double>(cells));
-    const double base = std::floor(lowest / relief_interval_km) * relief_interval_km;
+    // Levels between contours sit half an interval off the whole intervals from the sea.
+    const double sea_km = sea_level_m / metres_per_km;
+    const double half = 0.5 * relief_interval_km;
+    const double base =
+        sea_km + half +
+        (std::floor((lowest - sea_km - half) / relief_interval_km) * relief_interval_km);
     const std::size_t step = std::max<std::size_t>(1, cells / checked_cells);
 
     Relief relief;

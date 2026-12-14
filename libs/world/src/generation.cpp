@@ -49,6 +49,30 @@ constexpr double reach_reliefs = 2.0;
 constexpr double hills_reliefs = 0.06;
 constexpr double fine_reliefs = 0.02;
 
+// How much of the detail layers' height shows on ground this many canonical kilometres above
+// the sea: plains and shelves stay smooth, mountains and the deep sea floor rough, and the coast
+// keeps enough to fray without drowning lowland into lakes.
+struct DetailStop {
+    double km;
+    double scale;
+};
+constexpr std::array detail_by_height{
+    DetailStop{.km = -3.0, .scale = 0.6}, DetailStop{.km = -0.5, .scale = 0.1},
+    DetailStop{.km = 0.0, .scale = 0.1},  DetailStop{.km = 0.5, .scale = 0.25},
+    DetailStop{.km = 2.0, .scale = 0.7},  DetailStop{.km = 4.0, .scale = 1.0},
+};
+
+std::vector<model::RampStop> detail_ramp(const GenerationSettings& settings) {
+    const double metres_per_km = settings.relief_m / canonical_peak_km;
+    std::vector<model::RampStop> ramp;
+    ramp.reserve(detail_by_height.size());
+    for (const DetailStop& stop : detail_by_height) {
+        ramp.push_back(
+            {.height = settings.sea_level_m + (stop.km * metres_per_km), .scale = stop.scale});
+    }
+    return ramp;
+}
+
 // Coats reach past the ground by this many of the coarsest sample spacings, so the samples of
 // every cell the surface crosses show them at every level of detail.
 constexpr double coat_reach_spacings = 2.0;
@@ -183,7 +207,8 @@ Result<std::vector<model::Operation>> planet_operations(std::uint64_t seed,
     simulation->run();
     log::info(channel(), "tectonics ran {} Myr on {} cells in {:.1f} s", simulation->time_myr(),
               simulation->grid().cell_count(), seconds_since(started));
-    const Relief relief = tectonic_relief(*simulation, settings.radius_m, settings.relief_m);
+    const Relief relief =
+        tectonic_relief(*simulation, settings.radius_m, settings.relief_m, settings.sea_level_m);
 
     const double r = settings.radius_m;
     const auto layer = [&](std::string_view purpose, double wavelength, double amplitude,
@@ -195,7 +220,8 @@ Result<std::vector<model::Operation>> planet_operations(std::uint64_t seed,
                                .wavelength = wavelength,
                                .octaves = octaves,
                                .gain = 0.5,
-                               .reference_radius = r};
+                               .reference_radius = r,
+                               .ramp = detail_ramp(settings)};
     };
     std::vector<model::Operation> ops;
     ops.reserve(relief.uplifts.size() + 3);

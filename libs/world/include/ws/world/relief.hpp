@@ -19,7 +19,9 @@ inline constexpr double relief_interval_km = 0.5;
 // becomes an uplift raising the ground inside it by one contour interval, easing over the
 // distance the ground takes to climb that interval there. Loops enclosing more than half the
 // sphere lower the smaller side instead, so every uplift stays local; what that leaves over at
-// each level is a constant, carried by the base height.
+// each level is a constant, carried by the base height. The contours fall on whole intervals
+// from sea level, so the sea level is itself a contour: the coast follows the simulation's, and
+// no stretch of ground is left flat at the height of the sea.
 struct Relief {
     // Height above the radius of the sphere the uplifts build on.
     double base_height_m = 0.0;
@@ -38,7 +40,8 @@ struct Relief {
     double highest_m = 0.0;
 };
 
+// `sea_level_m` is the sea's height above the radius.
 [[nodiscard]] Relief tectonic_relief(const tectonics::Simulation& simulation, double radius_m,
-                                     double relief_m);
+                                     double relief_m, double sea_level_m);
 
 } // namespace ws::world

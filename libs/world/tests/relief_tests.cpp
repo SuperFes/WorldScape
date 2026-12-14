@@ -39,7 +39,7 @@ ws::tectonics::Simulation simulate() {
 
 TEST_CASE("sculpted relief rebuilds the simulated elevation", "[world][relief]") {
     const auto sim = simulate();
-    const Relief r = tectonic_relief(sim, radius, relief);
+    const Relief r = tectonic_relief(sim, radius, relief, 0.0);
     REQUIRE_FALSE(r.uplifts.empty());
     CHECK(r.fidelity > 0.97);
     const auto summary = sim.summary();
@@ -76,17 +76,53 @@ TEST_CASE("sculpted relief rebuilds the simulated elevation", "[world][relief]")
         const double off = std::abs(ground - expected) / interval_m;
         offs.push_back(off);
     }
-    // Most ground is within half an interval, as the contours' easing intends; the rest is where
-    // a lone cell stands above or below its neighbours, too small for the simulation to resolve,
-    // and gets rounded off.
+    // Ground between two contours stands midway between them, so most is within half an
+    // interval; the rest is where a lone cell stands above or below its neighbours, too small for
+    // the simulation to resolve, and gets rounded off.
     std::ranges::sort(offs);
-    CHECK(offs[offs.size() / 2] <= 0.35);
+    CHECK(offs[offs.size() / 2] <= 0.5);
     CHECK(offs[offs.size() * 9 / 10] <= 1.25);
     CHECK(offs[offs.size() * 99 / 100] <= 3.5);
 }
 
+TEST_CASE("sculpted ground keeps to the simulation's side of the sea", "[world][relief]") {
+    const auto sim = simulate();
+    const auto& grid = sim.grid();
+    const double metres_per_km = relief / canonical_peak_km;
+    // Whatever the sea's height, ground away from the coast is never left at sea level.
+    for (const double sea_km : {0.0, 0.3, -0.2}) {
+        const double sea_m = sea_km * metres_per_km;
+        const Relief r = tectonic_relief(sim, radius, relief, sea_m);
+        std::vector<model::Operation> ops{
+            model::ShapeOp{.shape = model::Sphere{.centre = {}, .radius = radius + r.base_height_m},
+                           .combine = model::Combine::Add,
+                           .material = 1}};
+        ops.insert(ops.end(), r.uplifts.begin(), r.uplifts.end());
+        const double margin_m = 0.2 * relief_interval_km * metres_per_km;
+        std::size_t inland = 0;
+        std::size_t kept = 0;
+        for (ws::geodesic::CellId c = 0; c < grid.cell_count(); c += 3) {
+            const bool land = sim.elevation_km(c) >= sea_km;
+            const auto neighbours = grid.neighbours(c);
+            if (!std::ranges::all_of(neighbours, [&](ws::geodesic::CellId n) {
+                    return (sim.elevation_km(n) >= sea_km) == land;
+                })) {
+                continue;
+            }
+            ++inland;
+            const double ground =
+                -model::evaluate(ops, grid.centre(c) * (radius + sea_m), 0.0).distance;
+            if (land ? ground >= margin_m : ground <= -margin_m) {
+                ++kept;
+            }
+        }
+        INFO("sea " << sea_km << " km: " << kept << " of " << inland);
+        CHECK(kept >= inland * 98 / 100);
+    }
+}
+
 TEST_CASE("sculpted relief is deterministic", "[world][relief][determinism]") {
-    const Relief r = tectonic_relief(simulate(), radius, relief);
+    const Relief r = tectonic_relief(simulate(), radius, relief, 0.0);
     std::uint64_t h = 0xcbf29ce484222325ULL;
     const auto mix = [&h](std::uint64_t v) { h = (h ^ v) * 0x100000001b3ULL; };
     mix(std::bit_cast<std::uint64_t>(r.base_height_m));
@@ -96,5 +132,5 @@ TEST_CASE("sculpted relief is deterministic", "[world][relief][determinism]") {
         }
     }
     INFO("hash " << h);
-    CHECK(h == 0xe521adb44757781bULL);
+    CHECK(h == 0xba15f39bbd30dc39ULL);
 }
