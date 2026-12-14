@@ -20,6 +20,8 @@ namespace ws::model {
 //   Paint:    version, u16 material, shape
 //   Uplift:   version, f64 height, reference radius, band, u32 vertex count, then per vertex
 //             f64 direction xyz, width
+//   Valley:   version, f64 reference radius, top radius, u32 vertex count, then per vertex f64
+//             direction xyz, width, bed radius, floor, rise
 //
 // Doubles are written as their IEEE bits, so a decoded operation is the one encoded, bit for bit.
 enum class OperationKind : std::uint8_t {
@@ -28,6 +30,7 @@ enum class OperationKind : std::uint8_t {
     Paint = 3,
     Uplift = 4,
     SurfacePaint = 5,
+    Valley = 6,
 };
 
 inline constexpr std::uint8_t operation_format_version = 2;

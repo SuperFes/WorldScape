@@ -53,6 +53,14 @@ Uplift plateau(double height = 30.0) {
                   .band = 80.0};
 }
 
+// A valley across the top of the planet, bending once, its bed 10 to 15 m below the ground.
+Valley gorge(const test::ValleyShape& shape = {}) {
+    return test::valley({{.x = -0.1, .y = 0.02, .z = 1.0},
+                         {.x = 0.0, .y = -0.01, .z = 1.0},
+                         {.x = 0.12, .y = 0.03, .z = 1.0}},
+                        shape);
+}
+
 // Soil 3 m deep over the plateau's top, fraying out up to 20 m past a loop 0.1 rad from the pole.
 SurfacePaint topsoil(std::shared_ptr<const SurfaceLoop> loop = test::ring({.z = 1.0}, 0.1, 48,
                                                                           20.0)) {
@@ -368,6 +376,56 @@ TEST_CASE("uplifts stacked half a width apart build an even incline", "[model][e
     }
 }
 
+TEST_CASE("valleys cut the ground down to their floor and walls", "[model][evaluate]") {
+    const std::vector<Operation> flat{planet()};
+    const Valley v = test::valley({{.x = -0.1, .z = 1.0}, {.x = 0.1, .z = 1.0}}, {});
+    const std::vector<Operation> cut{planet(), v};
+    // Ground height above `across` metres off the course at its middle, where the bed is 987.5.
+    const auto ground = [&](double across) {
+        const Vec3 p = at_radius({.y = ws::dmath::sin(across / radius), .z = 1.0}, radius);
+        return radius - evaluate(cut, p, 0.0).distance;
+    };
+    CHECK(ground(0.0) == Approx(987.5));
+    CHECK(ground(4.0) == Approx(987.5));
+    // Midway up the walls, which climb 15 m from 5 m to 30 m off the course.
+    CHECK(ground(17.5) == Approx(995.0));
+    // Where the walls stand above the ground, and beyond the width, nothing is cut.
+    CHECK(ground(26.0) == Approx(1000.0));
+    CHECK(ground(40.0) == Approx(1000.0));
+    // Walls keep the rock they cut into.
+    CHECK(evaluate(cut, Vec3{.z = 980.0}, 0.0).material == rock);
+    // Nothing is cut beyond the ends of the course but its rounded tips.
+    const Vec3 past = at_radius({.x = 0.1 + (40.0 / radius), .z = 1.0}, radius);
+    CHECK(evaluate(cut, past, 0.0) == evaluate(flat, past, 0.0));
+}
+
+TEST_CASE("overlapping valleys cut to the lower surface, in any order", "[model][evaluate]") {
+    const Valley deep = test::valley({{.x = -0.1, .z = 1.0}, {.x = 0.1, .z = 1.0}},
+                                     {.bed_from = 980.0, .bed_to = 980.0});
+    const Valley shallow = test::valley({{.y = -0.1, .z = 1.0}, {.y = 0.1, .z = 1.0}},
+                                        {.bed_from = 992.0, .bed_to = 992.0});
+    const std::vector<Operation> one{planet(), deep, shallow};
+    const std::vector<Operation> other{planet(), shallow, deep};
+    // Where they cross the ground is the deeper floor, not the two cuts added together.
+    CHECK(evaluate(one, Vec3{.z = radius}, 0.0).distance == Approx(radius - 980.0));
+    ws::dmath::Rng rng{7};
+    for (int i = 0; i < 200; ++i) {
+        const Vec3 p =
+            at_radius({.x = rng.uniform(-0.12, 0.12), .y = rng.uniform(-0.12, 0.12), .z = 1.0},
+                      radius + rng.uniform(-30.0, 10.0));
+        REQUIRE(evaluate(one, p, 0.0) == evaluate(other, p, 0.0));
+    }
+}
+
+TEST_CASE("valleys cut nothing above their top", "[model][evaluate]") {
+    // Top below the ground: a tunnel along the floor, roofed by the ground above it.
+    const Valley tunnel = test::valley({{.x = -0.1, .z = 1.0}, {.x = 0.1, .z = 1.0}},
+                                       {.bed_from = 990.0, .bed_to = 990.0, .top_radius = 995.0});
+    const std::vector<Operation> ops{planet(), tunnel};
+    CHECK(evaluate(ops, Vec3{.z = 992.0}, 0.0).distance > 0.0);
+    CHECK(evaluate(ops, Vec3{.z = 997.0}, 0.0).distance < 0.0);
+}
+
 TEST_CASE("a prepared region evaluates exactly like each point", "[model][evaluate]") {
     const std::vector<Operation> ops{
         planet(),
@@ -378,7 +436,9 @@ TEST_CASE("a prepared region evaluates exactly like each point", "[model][evalua
                .reference_radius = radius,
                .band = 80.0},
         topsoil(),
-        topsoil(test::ring({.x = 0.12, .y = 0.05, .z = 1.0}, 0.02, 5, 12.0))};
+        topsoil(test::ring({.x = 0.12, .y = 0.05, .z = 1.0}, 0.02, 5, 12.0)),
+        gorge(),
+        gorge({.width = 12.0, .floor = 0.0, .rise = 4.0, .bed_from = 1003.0, .bed_to = 996.0})};
     ws::dmath::Rng rng{19};
     for (int i = 0; i < 60; ++i) {
         const Vec3 c =
@@ -406,7 +466,9 @@ TEST_CASE("regions refined from a prepared region evaluate exactly like each poi
                .reference_radius = radius,
                .band = 80.0},
         topsoil(),
-        topsoil(test::ring({.x = 0.12, .y = 0.05, .z = 1.0}, 0.02, 5, 12.0))};
+        topsoil(test::ring({.x = 0.12, .y = 0.05, .z = 1.0}, 0.02, 5, 12.0)),
+        gorge(),
+        gorge({.width = 12.0, .floor = 0.0, .rise = 4.0, .bed_from = 1003.0, .bed_to = 996.0})};
     ws::dmath::Rng rng{23};
     for (int i = 0; i < 40; ++i) {
         const Vec3 c =
@@ -500,6 +562,8 @@ TEST_CASE("bounds contain every evaluation in the box", "[model][evaluate]") {
         topsoil(),
         topsoil(nullptr),
         deep_rock(),
+        gorge(),
+        gorge({.width = 50.0, .floor = 10.0, .rise = 2.0, .top_radius = 1001.0}),
     };
     ws::dmath::Rng rng{33};
     int certain = 0;
@@ -623,6 +687,25 @@ TEST_CASE("operations are checked and know their reach", "[model][operation]") {
     const double whole = radius + 100.0;
     CHECK(influence(topsoil(nullptr)) == Box{.min = {.x = -whole, .y = -whole, .z = -whole},
                                              .max = {.x = whole, .y = whole, .z = whole}});
+
+    CHECK(is_valid(gorge()));
+    CHECK(reach(gorge()) == 0.0);
+    // Valleys need a section per vertex, floors inside their width, and beds below their top.
+    Valley short_sections = gorge();
+    short_sections.sections = std::make_shared<const std::vector<ValleySection>>(
+        short_sections.sections->begin(), short_sections.sections->end() - 1);
+    CHECK_FALSE(is_valid(short_sections));
+    CHECK_FALSE(is_valid(gorge({.floor = 30.0})));
+    CHECK_FALSE(is_valid(gorge({.rise = -1.0})));
+    CHECK_FALSE(is_valid(gorge({.top_radius = 985.0})));
+    Valley no_course = gorge();
+    no_course.course = nullptr;
+    CHECK_FALSE(is_valid(no_course));
+    // A valley acts from its lowest bed to its top, within its width of the course.
+    const Box valley_box = influence(gorge());
+    CHECK(valley_box.max.z == Approx(1050.0));
+    CHECK(valley_box.min.z > 900.0);
+    CHECK(valley_box.max.x == Approx(1050.0 * ws::dmath::sin(0.12 + 0.03)).margin(1.0));
 }
 
 TEST_CASE("outside its influence an operation changes only far distances", "[model][operation]") {
@@ -649,6 +732,14 @@ TEST_CASE("outside its influence an operation changes only far distances", "[mod
                               .seed = 4,
                               .wavelength = 3.0,
                               .octaves = 4};
+        } else if (i % 7 == 6) {
+            op = test::valley({centre + Vec3{.x = -r, .y = r}, centre, centre + Vec3{.x = r}},
+                              {.width = blend + 1.0,
+                               .floor = 0.5 * blend,
+                               .rise = r,
+                               .bed_from = cz - r,
+                               .bed_to = cz - (2.0 * r),
+                               .top_radius = cz + r});
         } else if (i % 3 == 2) {
             op = Uplift{.loop = loop,
                         .height = (i % 2 == 0) ? r : -r,

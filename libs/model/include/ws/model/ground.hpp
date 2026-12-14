@@ -15,8 +15,8 @@ namespace ws::model {
 // of the range is already solid or nothing in it is. Directions are answered together, sharing
 // the work of finding which operations matter where, so asking for many at once is far cheaper
 // than one at a time; each answer is exactly what asking for that direction alone gives.
-[[nodiscard]] std::vector<std::optional<double>>
-ground_radii(std::span<const Operation> ops, std::span<const Vec3> directions, Interval radii,
-             double spacing);
+[[nodiscard]] std::vector<std::optional<double>> ground_radii(std::span<const Operation> ops,
+                                                              std::span<const Vec3> directions,
+                                                              Interval radii, double spacing);
 
 } // namespace ws::model

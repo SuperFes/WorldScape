@@ -22,21 +22,16 @@ bool positive(double v) noexcept {
     return std::isfinite(v) && v > 0.0;
 }
 
-// The shell from `inner` to `outer` about the centre, cut to the cap around the loop widened by
-// its widest vertex: on each axis, the farthest any direction in the cap reaches, at whichever end
-// of the shell is farther along it.
-Box shell_influence(const SurfaceLoop* loop, double reference_radius, double inner, double outer) {
+// The shell from `inner` to `outer` about the centre, cut to a cap: on each axis, the farthest
+// any direction in the cap reaches, at whichever end of the shell is farther along it. The whole
+// shell for a cap of half a turn or more.
+Box shell_influence(const Vec3& c, double cap, double inner, double outer) {
     const Box whole{.min = {.x = -outer, .y = -outer, .z = -outer},
                     .max = {.x = outer, .y = outer, .z = outer}};
-    if (loop == nullptr) {
-        return whole;
-    }
-    const double cap = loop->cap_angle() + (loop->max_width() / reference_radius);
-    if (loop->cap_angle() >= std::numbers::pi || cap >= std::numbers::pi) {
+    if (cap >= std::numbers::pi) {
         return whole;
     }
     inner = std::max(inner, 0.0);
-    const Vec3& c = loop->cap_centre();
     const auto axis = [&](double toward) {
         const double angle = dmath::acos(std::clamp(toward, -1.0, 1.0));
         const double most = dmath::cos(std::max(angle - cap, 0.0));
@@ -48,6 +43,40 @@ Box shell_influence(const SurfaceLoop* loop, double reference_radius, double inn
     const Interval y = axis(c.y);
     const Interval z = axis(c.z);
     return Box{.min = {.x = x.lo, .y = y.lo, .z = z.lo}, .max = {.x = x.hi, .y = y.hi, .z = z.hi}};
+}
+
+// The shell cut to the cap around a loop widened by its widest vertex.
+Box shell_influence(const SurfaceLoop* loop, double reference_radius, double inner, double outer) {
+    if (loop == nullptr || loop->cap_angle() >= std::numbers::pi) {
+        return shell_influence(Vec3{}, std::numbers::pi, inner, outer);
+    }
+    return shell_influence(loop->cap_centre(),
+                           loop->cap_angle() + (loop->max_width() / reference_radius), inner,
+                           outer);
+}
+
+bool valid_valley(const Valley& o) {
+    if (o.course == nullptr || o.sections == nullptr ||
+        o.sections->size() != o.course->vertices().size() || !positive(o.reference_radius) ||
+        !std::isfinite(o.top_radius)) {
+        return false;
+    }
+    for (std::size_t i = 0; i < o.sections->size(); ++i) {
+        const ValleySection& s = (*o.sections)[i];
+        if (!positive(s.bed_radius) || !(s.bed_radius < o.top_radius) || !non_negative(s.floor) ||
+            !(s.floor < o.course->vertices()[i].width) || !non_negative(s.rise)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+double lowest_bed(const Valley& o) {
+    double lowest = o.top_radius;
+    for (const ValleySection& s : *o.sections) {
+        lowest = std::min(lowest, s.bed_radius);
+    }
+    return lowest;
 }
 
 bool valid_ramp(std::span<const RampStop> ramp) noexcept {
@@ -114,33 +143,41 @@ bool is_valid(const Operation& op) {
                        positive(o.reference_radius) && positive(o.band) && positive(o.wavelength) &&
                        o.octaves >= 1 && o.octaves <= 32;
             },
+            [](const Valley& o) { return valid_valley(o); },
         },
         op);
 }
 
 Box influence(const Operation& op) {
-    return std::visit(Overloaded{
-                          [](const ShapeOp& o) {
-                              // A blended seam reaches `blend` beyond the shape and sinks
-                              // by up to a quarter of it on top.
-                              return o.combine == Combine::Intersect
-                                         ? Box::everywhere()
-                                         : bounds(o.shape).expanded(1.25 * o.blend);
-                          },
-                          [](const Displace&) { return Box::everywhere(); },
-                          [](const Paint& o) { return bounds(o.shape); },
-                          [](const Uplift& o) {
-                              return shell_influence(o.loop.get(), o.reference_radius,
-                                                     o.reference_radius - (2.0 * o.band),
-                                                     o.reference_radius + (2.0 * o.band));
-                          },
-                          [](const SurfacePaint& o) {
-                              return shell_influence(o.loop.get(), o.reference_radius,
-                                                     o.reference_radius - o.band,
-                                                     o.reference_radius + o.band);
-                          },
-                      },
-                      op);
+    return std::visit(
+        Overloaded{
+            [](const ShapeOp& o) {
+                // A blended seam reaches `blend` beyond the shape and sinks
+                // by up to a quarter of it on top.
+                return o.combine == Combine::Intersect ? Box::everywhere()
+                                                       : bounds(o.shape).expanded(1.25 * o.blend);
+            },
+            [](const Displace&) { return Box::everywhere(); },
+            [](const Paint& o) { return bounds(o.shape); },
+            [](const Uplift& o) {
+                return shell_influence(o.loop.get(), o.reference_radius,
+                                       o.reference_radius - (2.0 * o.band),
+                                       o.reference_radius + (2.0 * o.band));
+            },
+            [](const SurfacePaint& o) {
+                return shell_influence(o.loop.get(), o.reference_radius,
+                                       o.reference_radius - o.band, o.reference_radius + o.band);
+            },
+            [](const Valley& o) {
+                const SurfacePath& course = *o.course;
+                const double cap =
+                    course.cap_angle() >= std::numbers::pi
+                        ? std::numbers::pi
+                        : course.cap_angle() + (course.max_width() / o.reference_radius);
+                return shell_influence(course.cap_centre(), cap, lowest_bed(o), o.top_radius);
+            },
+        },
+        op);
 }
 
 double reach(const Operation& op) {
@@ -151,6 +188,8 @@ double reach(const Operation& op) {
                           [](const Paint&) { return 0.0; },
                           [](const Uplift& o) { return std::abs(o.height); },
                           [](const SurfacePaint&) { return 0.0; },
+                          // Like any cut without a blend: it moves no surface outside its shape.
+                          [](const Valley&) { return 0.0; },
                       },
                       op);
 }

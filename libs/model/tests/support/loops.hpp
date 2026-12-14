@@ -2,7 +2,9 @@
 
 #include <ws/dmath/math.hpp>
 #include <ws/dmath/vec3.hpp>
+#include <ws/model/operation.hpp>
 #include <ws/model/surface_loop.hpp>
+#include <ws/model/surface_path.hpp>
 
 #include <memory>
 #include <numbers>
@@ -28,6 +30,40 @@ inline std::shared_ptr<const SurfaceLoop> ring(const dmath::Vec3& axis, double a
         v.push_back({.direction = dmath::normalized(d), .width = width});
     }
     return std::make_shared<const SurfaceLoop>(SurfaceLoop::create(std::move(v)).value());
+}
+
+// A valley through the directions `points`, normalized, `width` metres wide either side with a
+// floor `floor` metres wide either side and walls climbing `rise`, its bed falling evenly from
+// `bed_from` to `bed_to` metres from the centre.
+struct ValleyShape {
+    double width = 30.0;
+    double floor = 5.0;
+    double rise = 15.0;
+    double bed_from = 990.0;
+    double bed_to = 985.0;
+    double reference_radius = 1000.0;
+    double top_radius = 1050.0;
+};
+
+inline Valley valley(const std::vector<dmath::Vec3>& points, const ValleyShape& shape) {
+    std::vector<SurfacePath::Vertex> v;
+    std::vector<ValleySection> sections;
+    v.reserve(points.size());
+    sections.reserve(points.size());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const double t = points.size() > 1
+                             ? static_cast<double>(i) / static_cast<double>(points.size() - 1)
+                             : 0.0;
+        v.push_back({.direction = dmath::normalized(points[i]), .width = shape.width});
+        sections.push_back({.bed_radius = shape.bed_from + (t * (shape.bed_to - shape.bed_from)),
+                            .floor = shape.floor,
+                            .rise = shape.rise});
+    }
+    return Valley{
+        .course = std::make_shared<const SurfacePath>(SurfacePath::create(std::move(v)).value()),
+        .sections = std::make_shared<const std::vector<ValleySection>>(std::move(sections)),
+        .reference_radius = shape.reference_radius,
+        .top_radius = shape.top_radius};
 }
 
 } // namespace ws::model::test

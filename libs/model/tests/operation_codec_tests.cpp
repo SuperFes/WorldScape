@@ -56,6 +56,14 @@ std::vector<Operation> samples() {
                      .octaves = 9},
         SurfacePaint{
             .loop = nullptr, .material = 3, .depth = 0.0, .reference_radius = 50.0, .band = 5.0},
+        test::valley({{.x = 0.2, .y = 0.1, .z = 1.0}, {.x = 0.25, .z = 1.0}, {.x = 0.3, .z = 0.9}},
+                     {.width = 40.0,
+                      .floor = 3.5,
+                      .rise = 120.25,
+                      .bed_from = 12400.0,
+                      .bed_to = 12350.0,
+                      .reference_radius = 12500.0,
+                      .top_radius = 13000.0}),
     };
 }
 
@@ -81,6 +89,7 @@ TEST_CASE("each operation type has its own kind", "[model][codec]") {
     CHECK(unwrap(encode(ops[5])).kind == OperationKind::Paint);
     CHECK(unwrap(encode(ops[6])).kind == OperationKind::Uplift);
     CHECK(unwrap(encode(ops[7])).kind == OperationKind::SurfacePaint);
+    CHECK(unwrap(encode(ops[9])).kind == OperationKind::Valley);
 }
 
 TEST_CASE("the payload layout is fixed", "[model][codec]") {
@@ -207,4 +216,31 @@ TEST_CASE("uplift decoding refuses loops it cannot hold", "[model][codec]") {
     // The first vertex's x, doubled, is no longer a unit vector.
     stretched[count_at + 4 + 7] = std::byte{0x40};
     CHECK(code_of(kind, stretched) == ws::ErrorCode::Corrupt);
+}
+
+TEST_CASE("valley decoding refuses courses it cannot hold", "[model][codec]") {
+    const auto valley = unwrap(encode(samples()[9]));
+    const auto kind = static_cast<std::uint16_t>(valley.kind);
+    // version, two doubles, then the vertex count, then seven doubles per vertex.
+    constexpr std::size_t count_at = 1 + (std::size_t{2} * 8);
+    constexpr std::size_t vertex_bytes = std::size_t{7} * 8;
+
+    auto huge = valley.payload;
+    huge[count_at + 3] = std::byte{0x40};
+    CHECK(code_of(kind, huge) == ws::ErrorCode::Parse);
+
+    auto one = valley.payload;
+    one[count_at] = std::byte{1};
+    one.resize(count_at + 4 + vertex_bytes);
+    CHECK(code_of(kind, one) == ws::ErrorCode::Corrupt);
+
+    auto stretched = valley.payload;
+    // The first vertex's x, doubled, is no longer a unit vector.
+    stretched[count_at + 4 + 7] = std::byte{0x40};
+    CHECK(code_of(kind, stretched) == ws::ErrorCode::Corrupt);
+
+    auto flooded = valley.payload;
+    // The first bed's sign bit: a negative radius.
+    flooded[count_at + 4 + (std::size_t{4} * 8) + 7] ^= std::byte{0x80};
+    CHECK(code_of(kind, flooded) == ws::ErrorCode::Corrupt);
 }

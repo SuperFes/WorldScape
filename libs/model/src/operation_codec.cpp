@@ -168,6 +168,21 @@ OperationKind write_body(ByteWriter& w, const Operation& op) {
                               write_loop(w, o.loop.get());
                               return OperationKind::SurfacePaint;
                           },
+                          [&](const Valley& o) {
+                              write_f64(w, o.reference_radius);
+                              write_f64(w, o.top_radius);
+                              const auto vertices = o.course->vertices();
+                              w.write(static_cast<std::uint32_t>(vertices.size()));
+                              for (std::size_t i = 0; i < vertices.size(); ++i) {
+                                  const ValleySection& s = (*o.sections)[i];
+                                  write_vec(w, vertices[i].direction);
+                                  write_f64(w, vertices[i].width);
+                                  write_f64(w, s.bed_radius);
+                                  write_f64(w, s.floor);
+                                  write_f64(w, s.rise);
+                              }
+                              return OperationKind::Valley;
+                          },
                       },
                       op);
 }
@@ -231,6 +246,41 @@ Result<SurfacePaint> decode_surface_paint(Reader& r) {
         return std::unexpected{std::move(loop.error())};
     }
     o.loop = std::move(*loop);
+    return o;
+}
+
+// The vertex count is checked against the bytes left before anything is allocated for them.
+Result<Valley> decode_valley(Reader& r) {
+    constexpr std::size_t vertex_bytes = 7 * sizeof(std::uint64_t);
+    Valley o;
+    o.reference_radius = r.f64();
+    o.top_radius = r.f64();
+    const auto count = r.read<std::uint32_t>();
+    if (auto read = r.finish(); !read && read.error().code == ErrorCode::Parse) {
+        return std::unexpected{std::move(read.error())};
+    }
+    if (count > r.remaining() / vertex_bytes) {
+        return make_error(ErrorCode::Parse, "valley course is cut short");
+    }
+    std::vector<SurfacePath::Vertex> vertices;
+    std::vector<ValleySection> sections;
+    vertices.reserve(count);
+    sections.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const Vec3 direction = r.vec();
+        const double width = r.f64();
+        vertices.push_back({.direction = direction, .width = width});
+        const double bed = r.f64();
+        const double floor = r.f64();
+        sections.push_back({.bed_radius = bed, .floor = floor, .rise = r.f64()});
+    }
+    auto course = SurfacePath::create(std::move(vertices));
+    if (!course) {
+        return make_error(ErrorCode::Corrupt,
+                          std::format("valley course is not valid: {}", course.error().message));
+    }
+    o.course = std::make_shared<const SurfacePath>(std::move(*course));
+    o.sections = std::make_shared<const std::vector<ValleySection>>(std::move(sections));
     return o;
 }
 
@@ -306,6 +356,14 @@ Result<Operation> decode(std::uint16_t kind, std::span<const std::byte> payload)
             return std::unexpected{std::move(paint.error())};
         }
         op = std::move(*paint);
+        break;
+    }
+    case OperationKind::Valley: {
+        auto valley = decode_valley(r);
+        if (!valley) {
+            return std::unexpected{std::move(valley.error())};
+        }
+        op = std::move(*valley);
         break;
     }
     default:

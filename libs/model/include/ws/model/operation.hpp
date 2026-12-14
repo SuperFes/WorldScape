@@ -2,6 +2,7 @@
 
 #include <ws/model/shape.hpp>
 #include <ws/model/surface_loop.hpp>
+#include <ws/model/surface_path.hpp>
 #include <ws/terrain/sample.hpp>
 
 #include <cstddef>
@@ -139,7 +140,43 @@ struct SurfacePaint {
     }
 };
 
-using Operation = std::variant<ShapeOp, Displace, Paint, Uplift, SurfacePaint>;
+// A valley's cross-section where its course passes a vertex.
+struct ValleySection {
+    // Distance of the valley floor from the planet's centre.
+    double bed_radius = 0.0;
+    // Half the width of the flat floor, in metres along the reference sphere.
+    double floor = 0.0;
+    // How far the walls climb above the floor by the edge of the valley.
+    double rise = 0.0;
+
+    friend bool operator==(const ValleySection&, const ValleySection&) = default;
+};
+
+// Cuts a valley along a course on the surface, removing whatever lies above the valley's surface
+// and below `top_radius`. Within the course's width either side the surface lies at the bed
+// across the floor and climbs the walls beyond it, steepest midway, flattening out at `rise`
+// above the bed at the width. Sections are interpolated linearly along each arc of the course,
+// and where its arcs overlap the valley is cut to the lowest of their surfaces, as is ground
+// under several valleys, so a confluence is never cut twice. Walls keep the material they cut
+// into.
+struct Valley {
+    std::shared_ptr<const SurfacePath> course;
+    // One for each vertex of the course.
+    std::shared_ptr<const std::vector<ValleySection>> sections;
+    double reference_radius = 1.0;
+    double top_radius = 1.0;
+
+    friend bool operator==(const Valley& a, const Valley& b) noexcept {
+        const bool same_course =
+            a.course == b.course || (a.course && b.course && *a.course == *b.course);
+        const bool same_sections =
+            a.sections == b.sections || (a.sections && b.sections && *a.sections == *b.sections);
+        return same_course && same_sections && a.reference_radius == b.reference_radius &&
+               a.top_radius == b.top_radius;
+    }
+};
+
+using Operation = std::variant<ShapeOp, Displace, Paint, Uplift, SurfacePaint, Valley>;
 
 // Finite parameters within their meaningful ranges; solid-making operations carry a solid
 // material.

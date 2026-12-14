@@ -207,6 +207,67 @@ Preparation prepare(const LoopView& o, const Box& region,
     return out;
 }
 
+// The edges of a valley's course whose width can reach some point of the region, among `among`
+// when given: none when the valley leaves the region alone.
+std::vector<std::uint32_t> prepare_valley(const Valley& o, const Box& region,
+                                          std::optional<std::span<const std::uint32_t>> among) {
+    const SurfacePath& course = *o.course;
+    std::vector<std::uint32_t> edges;
+    const Vec3 middle = (region.min + region.max) * 0.5;
+    const double cone = cone_angle(region, middle);
+    const Vec3 axis = cone >= std::numbers::pi ? Vec3{} : dmath::normalized(middle);
+    const auto visit = [&](std::uint32_t e) {
+        if (cone < std::numbers::pi) {
+            const auto vertices = course.vertices();
+            const double width = std::max(vertices[e].width, vertices[e + 1].width);
+            // Points of the cone come no closer to this edge than angle - cone.
+            const double angle = course.edge_point(e, axis).angle;
+            if (angle - cone > ((width / o.reference_radius) * (1.0 + 1e-9)) + 1e-12) {
+                return;
+            }
+        }
+        edges.push_back(e);
+    };
+    if (among) {
+        for (const std::uint32_t e : *among) {
+            visit(e);
+        }
+    } else {
+        for (std::size_t e = 0; e < course.edge_count(); ++e) {
+            visit(static_cast<std::uint32_t>(e));
+        }
+    }
+    return edges;
+}
+
+// How far into the valley's cut p lies, positive inside it, from the arcs among `edges` whose
+// width holds p: the most any of them gives. Nothing when none holds it. `r` is the length of p.
+std::optional<double> valley_cut(const Valley& o, std::span<const std::uint32_t> edges,
+                                 const Vec3& p, double r) {
+    const SurfacePath& course = *o.course;
+    const std::vector<ValleySection>& sections = *o.sections;
+    const Vec3 direction = dmath::normalized(p);
+    std::optional<double> cut;
+    for (const std::uint32_t e : edges) {
+        const SurfacePath::EdgePoint at = course.edge_point(e, direction);
+        const double across = at.angle * o.reference_radius;
+        const double width = course.width_at(e, at.along);
+        if (!(across < width)) {
+            continue;
+        }
+        const ValleySection& a = sections[e];
+        const ValleySection& b = sections[e + 1];
+        const auto lerp = [&](double from, double to) { return from + (at.along * (to - from)); };
+        const double floor = lerp(a.floor, b.floor);
+        const double wall = std::clamp((across - floor) / (width - floor), 0.0, 1.0);
+        const double surface =
+            lerp(a.bed_radius, b.bed_radius) + (lerp(a.rise, b.rise) * incline(wall));
+        const double inside = std::min({r - surface, width - across, o.top_radius - r});
+        cut = cut ? std::max(*cut, inside) : inside;
+    }
+    return cut;
+}
+
 // `r` is the length of p.
 double uplift_height(const Uplift& o, const Evaluator::LoopRegion& region, const Vec3& p,
                      double r) {
@@ -291,6 +352,14 @@ Evaluator::Evaluator(std::span<const Operation> ops, const Box& region)
         if (!reaches_box(op, region)) {
             continue;
         }
+        if (const auto* valley = std::get_if<Valley>(&op)) {
+            auto edges = prepare_valley(*valley, region, std::nullopt);
+            if (!edges.empty()) {
+                active_.push_back(
+                    {.op = index, .loop = {.settled = false, .edges = std::move(edges)}});
+            }
+            continue;
+        }
         const auto view = loop_view(op);
         if (!view) {
             active_.push_back({.op = index, .loop = {.settled = true, .edges = {}}});
@@ -314,6 +383,14 @@ Evaluator Evaluator::within(const Box& part) const {
     for (const Active& a : active_) {
         const Operation& op = (*ops_)[a.op];
         if (!reaches_box(op, part)) {
+            continue;
+        }
+        if (const auto* valley = std::get_if<Valley>(&op)) {
+            auto edges = prepare_valley(*valley, part, std::span{a.loop.edges});
+            if (!edges.empty()) {
+                out.active_.push_back(
+                    {.op = a.op, .loop = {.settled = false, .edges = std::move(edges)}});
+            }
             continue;
         }
         const auto view = loop_view(op);
@@ -369,6 +446,11 @@ FieldSample Evaluator::operator()(const Vec3& p, double spacing) const {
                        [&](const SurfacePaint& o) {
                            if (paints(o, a.loop, p, r, s.distance, spacing)) {
                                s.material = o.material;
+                           }
+                       },
+                       [&](const Valley& o) {
+                           if (const auto cut = valley_cut(o, a.loop.edges, p, r)) {
+                               s.distance = std::max(s.distance, *cut);
                            }
                        },
                    },
@@ -428,6 +510,18 @@ FieldBound Evaluator::bound(double spacing) const {
                 },
                 [&](const SurfacePaint& o) {
                     paint_bound(o, a.loop.settled, box, f, spacing, b.material);
+                },
+                [&](const Valley& o) {
+                    // Cut or not, nothing is ever nearer the surface than its distance below the
+                    // lowest bed of the edges here, or past the top.
+                    double bed = o.top_radius;
+                    for (const std::uint32_t e : a.loop.edges) {
+                        bed = std::min(
+                            {bed, (*o.sections)[e].bed_radius, (*o.sections)[e + 1].bed_radius});
+                    }
+                    const Interval r = radial_range(box);
+                    const double most = std::min(r.hi - bed, o.top_radius - r.lo);
+                    f = Interval{.lo = f.lo, .hi = std::max(f.hi, most)};
                 },
             },
             (*ops_)[a.op]);
