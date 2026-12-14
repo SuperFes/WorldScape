@@ -11,8 +11,9 @@
 #include <chrono>
 #include <format>
 #include <limits>
+#include <map>
 #include <mutex>
-#include <set>
+#include <optional>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -140,6 +141,7 @@ public:
     ~Using() { statement_.reset(); }
 
     sqlite::Statement* operator->() const noexcept { return &statement_; }
+    sqlite::Statement& operator*() const noexcept { return statement_; }
 
 private:
     sqlite::Statement& statement_;
@@ -167,7 +169,7 @@ struct Statements {
     sqlite::Statement insert_edit;
     sqlite::Statement insert_edit_cell;
     sqlite::Statement get_edit;
-    sqlite::Statement edits_in_cells;
+    sqlite::Statement headers_in_cells;
     sqlite::Statement put_data;
     sqlite::Statement get_data;
 
@@ -186,13 +188,15 @@ struct Statements {
             db.prepare("INSERT INTO edit_cells (cell, sequence) VALUES (?1, ?2)");
         auto get_edit = db.prepare("SELECT recorded_at, author, kind, min_x, min_y, min_z, max_x, "
                                    "max_y, max_z, payload FROM edits WHERE sequence = ?1");
-        auto edits_in_cells = db.prepare(
-            "SELECT sequence FROM edit_cells WHERE cell BETWEEN ?1 AND ?2 AND sequence > ?3");
+        auto headers_in_cells = db.prepare(
+            "SELECT e.sequence, e.kind, e.min_x, e.min_y, e.min_z, e.max_x, e.max_y, e.max_z "
+            "FROM edit_cells c JOIN edits e ON e.sequence = c.sequence "
+            "WHERE c.cell BETWEEN ?1 AND ?2 AND c.sequence > ?3");
         auto put_data = db.prepare("INSERT INTO planet_data (name, data) VALUES (?1, ?2) "
                                    "ON CONFLICT (name) DO UPDATE SET data = excluded.data");
         auto get_data = db.prepare("SELECT data FROM planet_data WHERE name = ?1");
         for (const auto* each : {&put, &get, &erase, &within, &insert_edit, &insert_edit_cell,
-                                 &get_edit, &edits_in_cells, &put_data, &get_data}) {
+                                 &get_edit, &headers_in_cells, &put_data, &get_data}) {
             if (!*each) {
                 return std::unexpected{each->error()};
             }
@@ -204,7 +208,7 @@ struct Statements {
                           .insert_edit = std::move(*insert_edit),
                           .insert_edit_cell = std::move(*insert_edit_cell),
                           .get_edit = std::move(*get_edit),
-                          .edits_in_cells = std::move(*edits_in_cells),
+                          .headers_in_cells = std::move(*headers_in_cells),
                           .put_data = std::move(*put_data),
                           .get_data = std::move(*get_data)};
     }
@@ -337,9 +341,10 @@ struct Parts {
 } // namespace
 
 struct TerrainStore::Impl {
-    explicit Impl(Parts parts) noexcept
+    Impl(Parts parts, std::optional<std::filesystem::path> path) noexcept
         : db{std::move(parts.db)}, statements{std::move(parts.statements)},
-          codec{std::move(parts.codec)}, planet{parts.planet}, layout{parts.layout} {}
+          codec{std::move(parts.codec)}, planet{parts.planet}, layout{parts.layout},
+          file{std::move(path)} {}
 
     std::mutex mutex;
     sqlite::Database db;
@@ -347,6 +352,8 @@ struct TerrainStore::Impl {
     terrain::ChunkCodec codec;
     PlanetIdentity planet;
     terrain::ChunkLayout layout;
+    // None for a store in memory, which no other connection can reach.
+    std::optional<std::filesystem::path> file;
 
     Status put(const terrain::Chunk& chunk);
     // Without a transaction or the lock, which the caller holds.
@@ -354,9 +361,13 @@ struct TerrainStore::Impl {
     Status put_data(std::string_view name, std::span<const std::byte> data);
     // Edits after `after_sequence` whose bounds overlap `region`, found through the index under
     // `cells`, which must together cover the region.
-    Result<std::vector<EditRecord>> edits_reaching(std::span<const spatial::CellKey> cells,
-                                                   const spatial::WorldBox& region,
-                                                   std::uint64_t after_sequence);
+    // Headers of the edits after `after_sequence` indexed where they can reach `cells` and whose
+    // bounds intersect `region`, by sequence.
+    Result<std::vector<EditHeader>> headers_reaching(std::span<const spatial::CellKey> cells,
+                                                     const spatial::WorldBox& region,
+                                                     std::uint64_t after_sequence);
+    // The edits `headers` name, in their order.
+    Result<std::vector<EditRecord>> read_edits(std::span<const EditHeader> headers);
 };
 
 namespace {
@@ -382,7 +393,7 @@ Result<TerrainStore> TerrainStore::create(const std::filesystem::path& file,
     if (!parts) {
         return std::unexpected{std::move(parts.error())};
     }
-    return TerrainStore{std::make_unique<Impl>(std::move(*parts))};
+    return TerrainStore{std::make_unique<Impl>(std::move(*parts), file)};
 }
 
 Result<TerrainStore> TerrainStore::open(const std::filesystem::path& file) {
@@ -394,7 +405,14 @@ Result<TerrainStore> TerrainStore::open(const std::filesystem::path& file) {
     if (!parts) {
         return std::unexpected{std::move(parts.error())};
     }
-    return TerrainStore{std::make_unique<Impl>(std::move(*parts))};
+    return TerrainStore{std::make_unique<Impl>(std::move(*parts), file)};
+}
+
+Result<TerrainStore> TerrainStore::connect() const {
+    if (!impl_->file) {
+        return make_error(ErrorCode::Unsupported, "a store in memory has no other connections");
+    }
+    return open(*impl_->file);
 }
 
 Result<TerrainStore> TerrainStore::create_in_memory(const PlanetIdentity& planet) {
@@ -406,7 +424,7 @@ Result<TerrainStore> TerrainStore::create_in_memory(const PlanetIdentity& planet
     if (!parts) {
         return std::unexpected{std::move(parts.error())};
     }
-    return TerrainStore{std::make_unique<Impl>(std::move(*parts))};
+    return TerrainStore{std::make_unique<Impl>(std::move(*parts), std::nullopt)};
 }
 
 namespace {
@@ -778,11 +796,34 @@ Result<std::optional<EditRecord>> read_edit(sqlite::Statement& statement, std::u
         .payload = std::move(*payload)};
 }
 
-// Sequences after `after` indexed under any cell in `ranges`, ascending and without repeats.
-Result<std::set<std::int64_t>> indexed_after(sqlite::Statement& statement,
-                                             std::span<const spatial::KeyRange> ranges,
-                                             std::int64_t after) {
-    std::set<std::int64_t> sequences;
+// The header in the statement's row: sequence, kind, then the bounds' corners.
+Result<EditHeader> read_header(sqlite::Statement& row) {
+    std::array<std::int64_t, 8> v{};
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        auto value = row.column_int(static_cast<int>(i));
+        if (!value) {
+            return std::unexpected{std::move(value.error())};
+        }
+        v.at(i) = *value;
+    }
+    const auto [sequence, kind, x0, y0, z0, x1, y1, z1] = v;
+    if (sequence <= 0 || !std::in_range<std::uint16_t>(kind)) {
+        return make_error(ErrorCode::Corrupt,
+                          std::format("edit {} has impossible fields", sequence));
+    }
+    return EditHeader{
+        .sequence = static_cast<std::uint64_t>(sequence),
+        .kind = static_cast<std::uint16_t>(kind),
+        .bounds = {.min = {.x = x0, .y = y0, .z = z0}, .max = {.x = x1, .y = y1, .z = z1}}};
+}
+
+// Headers of the edits after `after` indexed under any cell in `ranges` whose bounds intersect
+// `region`, by sequence.
+Result<std::map<std::uint64_t, EditHeader>> indexed_after(sqlite::Statement& statement,
+                                                          std::span<const spatial::KeyRange> ranges,
+                                                          const spatial::WorldBox& region,
+                                                          std::int64_t after) {
+    std::map<std::uint64_t, EditHeader> headers;
     for (const auto& range : ranges) {
         const Using find{statement};
         for (const auto& bound :
@@ -800,14 +841,17 @@ Result<std::set<std::int64_t>> indexed_after(sqlite::Statement& statement,
             if (!*row) {
                 break;
             }
-            auto sequence = find->column_int(0);
-            if (!sequence) {
-                return std::unexpected{std::move(sequence.error())};
+            auto header = read_header(*find);
+            if (!header) {
+                return std::unexpected{std::move(header.error())};
             }
-            sequences.insert(*sequence);
+            // Index cells are coarser than the bounds: keep only edits that really reach.
+            if (intersects(header->bounds, region)) {
+                headers.emplace(header->sequence, *header);
+            }
         }
     }
-    return sequences;
+    return headers;
 }
 
 } // namespace
@@ -817,9 +861,10 @@ Result<std::optional<EditRecord>> TerrainStore::get_edit(std::uint64_t sequence)
     return read_edit(impl_->statements.get_edit, sequence);
 }
 
-Result<std::vector<EditRecord>>
-TerrainStore::Impl::edits_reaching(std::span<const spatial::CellKey> cells,
-                                   const spatial::WorldBox& region, std::uint64_t after_sequence) {
+Result<std::vector<EditHeader>>
+TerrainStore::Impl::headers_reaching(std::span<const spatial::CellKey> cells,
+                                     const spatial::WorldBox& region,
+                                     std::uint64_t after_sequence) {
     const auto after = static_cast<std::int64_t>(std::min(after_sequence, max_sequence));
 
     // An edit reaching a cell is indexed under one of its ancestors (or the cell itself), which
@@ -846,25 +891,32 @@ TerrainStore::Impl::edits_reaching(std::span<const spatial::CellKey> cells,
         });
     ranges.erase(first, last);
 
-    auto sequences = indexed_after(statements.edits_in_cells, ranges, after);
-    if (!sequences) {
-        return std::unexpected{std::move(sequences.error())};
+    auto headers = indexed_after(statements.headers_in_cells, ranges, region, after);
+    if (!headers) {
+        return std::unexpected{std::move(headers.error())};
     }
+    std::vector<EditHeader> out;
+    out.reserve(headers->size());
+    for (auto& [sequence, header] : *headers) {
+        out.push_back(header);
+    }
+    return out;
+}
 
-    // Index cells are coarser than the bounds, so keep only edits that really reach the region.
+Result<std::vector<EditRecord>>
+TerrainStore::Impl::read_edits(std::span<const EditHeader> headers) {
     std::vector<EditRecord> edits;
-    for (const std::int64_t sequence : *sequences) {
-        auto edit = read_edit(statements.get_edit, static_cast<std::uint64_t>(sequence));
+    edits.reserve(headers.size());
+    for (const EditHeader& header : headers) {
+        auto edit = read_edit(statements.get_edit, header.sequence);
         if (!edit) {
             return std::unexpected{std::move(edit.error())};
         }
         if (!edit->has_value()) {
             return make_error(ErrorCode::Corrupt,
-                              std::format("edit {} is indexed but missing", sequence));
+                              std::format("edit {} is indexed but missing", header.sequence));
         }
-        if (intersects((*edit)->bounds, region)) {
-            edits.push_back(std::move(**edit));
-        }
+        edits.push_back(std::move(**edit));
     }
     return edits;
 }
@@ -877,7 +929,12 @@ Result<std::vector<EditRecord>> TerrainStore::edits_affecting(spatial::CellKey c
                           std::format("{} is finer than any chunk", chunk.to_string()));
     }
     const std::array cells{chunk};
-    return impl_->edits_reaching(cells, impl_->layout.frame().bounds(chunk), after_sequence);
+    auto headers =
+        impl_->headers_reaching(cells, impl_->layout.frame().bounds(chunk), after_sequence);
+    if (!headers) {
+        return std::unexpected{std::move(headers.error())};
+    }
+    return impl_->read_edits(*headers);
 }
 
 Result<std::vector<EditRecord>> TerrainStore::edits_overlapping(const spatial::WorldBox& region,
@@ -887,7 +944,22 @@ Result<std::vector<EditRecord>> TerrainStore::edits_overlapping(const spatial::W
     if (!span) {
         return std::vector<EditRecord>{};
     }
-    return impl_->edits_reaching(span->keys(), region, after_sequence);
+    auto headers = impl_->headers_reaching(span->keys(), region, after_sequence);
+    if (!headers) {
+        return std::unexpected{std::move(headers.error())};
+    }
+    return impl_->read_edits(*headers);
+}
+
+Result<std::vector<EditHeader>>
+TerrainStore::edit_headers_overlapping(const spatial::WorldBox& region,
+                                       std::uint64_t after_sequence) {
+    const std::scoped_lock lock{impl_->mutex};
+    const auto span = index_span(impl_->layout, region);
+    if (!span) {
+        return std::vector<EditHeader>{};
+    }
+    return impl_->headers_reaching(span->keys(), region, after_sequence);
 }
 
 Result<std::uint64_t> TerrainStore::latest_edit_sequence() {

@@ -195,6 +195,21 @@ TEST_CASE("terrain store persists across reopen", "[terrain_store]") {
     CHECK(unwrap(unwrap(store.get_chunk(key))) == surface_chunk(key));
 }
 
+TEST_CASE("another connection to a store sees what each writes", "[terrain_store]") {
+    const ws::testing::TempDir dir{"terrain_store_connect"};
+    auto store = unwrap(TerrainStore::create(dir.path() / "planet.wsterrain", first_planet()));
+    auto other = unwrap(store.connect());
+    CHECK(other.planet() == store.planet());
+    const auto key = key_at(12, 7, 8, 9);
+    REQUIRE(other.put_chunk(surface_chunk(key)));
+    CHECK(unwrap(unwrap(store.get_chunk(key))) == surface_chunk(key));
+    const auto sequence = unwrap(store.append_edit(edit_in(box_m(store, 1, 1, 1, 2, 2, 2))));
+    CHECK(unwrap(other.latest_edit_sequence()) == sequence);
+
+    // A store in memory is reached through its one connection alone.
+    CHECK(memory_store().connect().error().code == ws::ErrorCode::Unsupported);
+}
+
 TEST_CASE("terrain store refuses files that are not its own", "[terrain_store]") {
     const ws::testing::TempDir dir{"terrain_store_refuse"};
     const auto file = dir.path() / "planet.wsterrain";
@@ -387,6 +402,21 @@ TEST_CASE("terrain store finds exactly the edits that overlap a region", "[terra
                   sequences(unwrap(store.edits_affecting(key, 0))));
         }
     }
+
+    // Headers name the same edits, with the kind and bounds their records hold.
+    for (const std::uint64_t after : {std::uint64_t{0}, wide}) {
+        const auto region = box_m(store, 0, 0, 0, 600, 600, 600);
+        const auto records = unwrap(store.edits_overlapping(region, after));
+        const auto headers = unwrap(store.edit_headers_overlapping(region, after));
+        REQUIRE(headers.size() == records.size());
+        for (std::size_t i = 0; i < headers.size(); ++i) {
+            CHECK(headers[i] == ws::terrain_store::EditHeader{.sequence = records[i].sequence,
+                                                              .kind = records[i].kind,
+                                                              .bounds = records[i].bounds});
+        }
+    }
+    CHECK(unwrap(store.edit_headers_overlapping(box_m(store, -50, -50, -50, -40, -40, -40), 0))
+              .empty());
 }
 
 TEST_CASE("terrain store commits a batch whole or not at all", "[terrain_store][edits]") {

@@ -62,6 +62,15 @@ struct EditRecord {
     friend bool operator==(const EditRecord&, const EditRecord&) = default;
 };
 
+// What the index knows of an edit without reading its payload.
+struct EditHeader {
+    std::uint64_t sequence = 0;
+    std::uint16_t kind = 0;
+    spatial::WorldBox bounds;
+
+    friend bool operator==(const EditHeader&, const EditHeader&) = default;
+};
+
 inline constexpr std::size_t max_edit_payload = std::size_t{1} << 20;
 
 struct StoreStats {
@@ -84,6 +93,9 @@ public:
     // Opens an existing store, bringing an older schema up to date. Fails for a file that is
     // not a terrain store or whose schema is newer than this build understands.
     [[nodiscard]] static Result<TerrainStore> open(const std::filesystem::path& file);
+    // Another connection to the same file, for another thread: connections read side by side,
+    // where one connection serves its callers one at a time. Unsupported for a store in memory.
+    [[nodiscard]] Result<TerrainStore> connect() const;
     // A store that lives only as long as this object.
     [[nodiscard]] static Result<TerrainStore> create_in_memory(const PlanetIdentity& planet);
 
@@ -124,6 +136,9 @@ public:
     // region outside the planet's octree.
     [[nodiscard]] Result<std::vector<EditRecord>> edits_overlapping(const spatial::WorldBox& region,
                                                                     std::uint64_t after_sequence);
+    // The same edits' headers alone: for readers that keep payloads they have decoded before.
+    [[nodiscard]] Result<std::vector<EditHeader>>
+    edit_headers_overlapping(const spatial::WorldBox& region, std::uint64_t after_sequence);
     // 0 when the log is empty.
     [[nodiscard]] Result<std::uint64_t> latest_edit_sequence();
 
