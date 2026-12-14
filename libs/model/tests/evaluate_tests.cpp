@@ -213,8 +213,10 @@ TEST_CASE("surface paints coat the ground to their depth inside their loop", "[m
     const double ground = surface_at(up);
     CHECK(evaluate(ops, at_radius(up, ground - 1.0), 0.0).material == soil);
     CHECK(evaluate(ops, at_radius(up, ground - 6.0), 0.0).material == rock);
-    // Sampled coarsely, a thin coat still reaches the nearest sample below the surface.
+    // Sampled coarsely, a thin coat still reaches every sample of a cell the surface crosses.
     CHECK(evaluate(ops, at_radius(up, ground - 6.0), 10.0).material == soil);
+    CHECK(evaluate(ops, at_radius(up, ground - 17.0), 10.0).material == soil);
+    CHECK(evaluate(ops, at_radius(up, ground - 18.0), 10.0).material == rock);
     // Open space above it takes the paint too, so the surface between samples is one material.
     CHECK(evaluate(ops, at_radius(up, ground + 1.0), 0.0).material == soil);
     // Beyond the widest fraying, and beyond the band, nothing is painted.

@@ -92,8 +92,9 @@ struct Uplift {
 };
 
 // Paints the ground inside a loop on the surface: whatever lies above `depth` metres below the
-// surface as the model stands, or above one sample spacing below it where the model is sampled
-// more coarsely than that, so a thin coat still shows at every level of detail. Past the loop the
+// surface as the model stands, or above a sample cell's diagonal below it where the model is
+// sampled more coarsely than that, so every solid corner of a cell the surface crosses shows the
+// coat and a thin coat still shows at every level of detail. Past the loop the
 // paint reaches out by up to each vertex's width, how far set by fractal surface noise from
 // `wavelength` metres down to the finest detail sampled, so the borders where later paints overlap
 // earlier ones fray naturally at every scale. It acts only within `band` metres of the reference

@@ -230,9 +230,30 @@ double fringe(const SurfacePaint& o, const Vec3& direction, double spacing) noex
     return std::clamp(0.5 + (0.5 * n), 0.0, 1.0);
 }
 
-// Deepest the paint reaches below the surface at this spacing.
+// Deepest the paint reaches below the surface at this spacing: past the diagonal of a sample cell,
+// so every solid corner of a cell the surface crosses shows the coat.
+constexpr double coarse_coat_spacings = 1.75;
+
 double paint_floor(const SurfacePaint& o, double spacing) noexcept {
-    return -std::max(o.depth, spacing);
+    return -std::max(o.depth, coarse_coat_spacings * spacing);
+}
+
+// What the paint leaves of a region's material, given the field so far: its own where it covers
+// all of the region, unchanged where it reaches none of it, and no single material otherwise.
+void paint_bound(const SurfacePaint& o, bool settled, const Box& box, const Interval& field,
+                 double spacing, std::optional<terrain::MaterialId>& material) {
+    const double floor = paint_floor(o, spacing);
+    if (field.hi < floor) {
+        return;
+    }
+    const Interval r = radial_range(box);
+    const bool in_band_whole =
+        r.lo >= o.reference_radius - o.band && r.hi <= o.reference_radius + o.band;
+    if (settled && in_band_whole && field.lo >= floor) {
+        material = o.material;
+    } else {
+        material.reset();
+    }
 }
 
 bool paints(const SurfacePaint& o, const Evaluator::LoopRegion& region, const Vec3& p, double r,
@@ -394,18 +415,7 @@ FieldBound Evaluator::bound(double spacing) const {
                     f = Interval{.lo = f.lo - std::max(x, y), .hi = f.hi - std::min(x, y)};
                 },
                 [&](const SurfacePaint& o) {
-                    const double floor = paint_floor(o, spacing);
-                    if (f.hi < floor) {
-                        return;
-                    }
-                    const Interval r = radial_range(box);
-                    const bool in_band_whole =
-                        r.lo >= o.reference_radius - o.band && r.hi <= o.reference_radius + o.band;
-                    if (a.loop.settled && in_band_whole && f.lo >= floor) {
-                        b.material = o.material;
-                    } else {
-                        b.material.reset();
-                    }
+                    paint_bound(o, a.loop.settled, box, f, spacing, b.material);
                 },
             },
             (*ops_)[a.op]);
