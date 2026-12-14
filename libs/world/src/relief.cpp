@@ -10,6 +10,7 @@
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <span>
 
 namespace ws::world {
 
@@ -29,30 +30,52 @@ constexpr std::size_t checked_cells = 257;
 constexpr double min_cells = 0.5;
 constexpr double max_cells = 16.0;
 
+// Simplification tolerances tried: a quarter of a cell, halved this many times.
+constexpr int tolerance_halvings = 4;
+
 struct Level {
     std::vector<model::Uplift> uplifts;
     // Plus one for an uplift raising the high side, minus one for one lowering the low side.
     std::vector<int> signs;
 };
 
-// The loop as an uplift's outline, or nothing when simplification leaves no valid loop.
-std::optional<model::SurfaceLoop> outline(const geodesic::Contour& contour, double cell_angle,
-                                          double radius_m) {
-    const auto kept = geodesic::simplify(contour, 0.25 * cell_angle);
+// The loop through the kept points of the contour, each easing over the distance the ground takes
+// to climb one interval there.
+Result<model::SurfaceLoop> loop_through(const geodesic::Contour& contour,
+                                        std::span<const std::size_t> kept, double cell_angle,
+                                        double radius_m) {
     std::vector<model::SurfaceLoop::Vertex> vertices;
     vertices.reserve(kept.size());
     for (const std::size_t i : kept) {
         const geodesic::ContourPoint& p = contour[i];
-        // Easing over the distance the ground takes to climb one interval there.
         const double run = p.slope > 0.0 ? relief_interval_km / p.slope : max_cells * cell_angle;
         const double angle = std::clamp(run, min_cells * cell_angle, max_cells * cell_angle);
         vertices.push_back({.direction = p.direction, .width = angle * radius_m});
     }
-    auto loop = model::SurfaceLoop::create(std::move(vertices));
-    if (!loop) {
-        return std::nullopt;
+    return model::SurfaceLoop::create(std::move(vertices));
+}
+
+// The contour as an uplift's outline, simplified as far as it stays a loop that does not cross
+// itself; the whole contour, which never does, when no simplification keeps it so. Nothing when
+// even that is no valid loop, as for one too small to tell its points apart.
+std::optional<model::SurfaceLoop> outline(const geodesic::Contour& contour, double cell_angle,
+                                          double radius_m) {
+    double tolerance = 0.25 * cell_angle;
+    for (int halvings = 0; halvings <= tolerance_halvings; ++halvings) {
+        if (auto loop = loop_through(contour, geodesic::simplify(contour, tolerance), cell_angle,
+                                     radius_m)) {
+            return std::move(*loop);
+        }
+        tolerance *= 0.5;
     }
-    return std::move(*loop);
+    std::vector<std::size_t> every(contour.size());
+    for (std::size_t i = 0; i < every.size(); ++i) {
+        every[i] = i;
+    }
+    if (auto loop = loop_through(contour, every, cell_angle, radius_m)) {
+        return std::move(*loop);
+    }
+    return std::nullopt;
 }
 
 model::SurfaceLoop reversed(const model::SurfaceLoop& loop) {

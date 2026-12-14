@@ -4,9 +4,14 @@
 #include <ws/dmath/math.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
 #include <numbers>
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
 
 namespace ws::model {
 
@@ -23,6 +28,75 @@ double turn(const Vec3& u, const Vec3& v, const Vec3& w) noexcept {
     const Vec3 in = dmath::cross(dmath::cross(u, v), v);
     const Vec3 out = dmath::cross(dmath::cross(v, w), v);
     return dmath::atan2(dmath::dot(dmath::cross(in, out), v), dmath::dot(in, out));
+}
+
+// Whether arcs a-b and c-d, each under half a turn, share a point. Touching counts.
+bool arcs_meet(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d) noexcept {
+    const Vec3 n1 = dmath::cross(a, b);
+    const Vec3 n2 = dmath::cross(c, d);
+    const double sc = dmath::dot(n1, c);
+    const double sd = dmath::dot(n1, d);
+    const double sa = dmath::dot(n2, a);
+    const double sb = dmath::dot(n2, b);
+    if ((sc > 0.0 && sd > 0.0) || (sc < 0.0 && sd < 0.0) || (sa > 0.0 && sb > 0.0) ||
+        (sa < 0.0 && sb < 0.0)) {
+        return false;
+    }
+    // The great circles meet at t and -t; one of them must lie on both arcs.
+    const Vec3 t = dmath::cross(n1, n2);
+    const auto on = [](const Vec3& p, const Vec3& from, const Vec3& to, const Vec3& n) {
+        return dmath::dot(dmath::cross(from, p), n) >= 0.0 &&
+               dmath::dot(dmath::cross(p, to), n) >= 0.0;
+    };
+    const std::array<Vec3, 2> meetings{t, t * -1.0};
+    return std::ranges::any_of(meetings,
+                               [&](const Vec3& p) { return on(p, a, b, n1) && on(p, c, d, n2); });
+}
+
+// The first pair of arcs of the loop that cross or touch, other than neighbours meeting at the
+// vertex they share, or that turn straight back on each other. Arcs are swept in order of their
+// lowest x so that only those overlapping along x are compared.
+std::optional<std::pair<std::size_t, std::size_t>>
+first_crossing(std::span<const SurfaceLoop::Vertex> v) {
+    const std::size_t n = v.size();
+    struct Span {
+        double lo = 0.0;
+        double hi = 0.0;
+        std::size_t edge = 0;
+    };
+    std::vector<Span> spans(n);
+    for (std::size_t e = 0; e < n; ++e) {
+        const Vec3& a = v[e].direction;
+        const Vec3& b = v[(e + 1) % n].direction;
+        const Vec3& u = v[(e + n - 1) % n].direction;
+        if (std::abs(turn(u, a, b)) > std::numbers::pi - 1e-9) {
+            return std::pair{(e + n - 1) % n, e};
+        }
+        // An arc under half a turn lies within the sphere's cap around its midpoint holding both
+        // ends, so within that cap's chord of the midpoint.
+        const Vec3 mid = dmath::normalized(a + b);
+        const double chord = std::max(dmath::length(a - mid), dmath::length(b - mid)) + 1e-12;
+        spans[e] = {.lo = mid.x - chord, .hi = mid.x + chord, .edge = e};
+    }
+    std::ranges::sort(spans, {}, [](const Span& s) { return std::pair{s.lo, s.edge}; });
+    std::vector<std::size_t> open;
+    for (std::size_t k = 0; k < spans.size(); ++k) {
+        const Span& s = spans[k];
+        std::erase_if(open, [&](std::size_t i) { return spans[i].hi < s.lo; });
+        const std::size_t e = s.edge;
+        for (const std::size_t i : open) {
+            const std::size_t f = spans[i].edge;
+            if ((e + 1) % n == f || (f + 1) % n == e) {
+                continue;
+            }
+            if (arcs_meet(v[e].direction, v[(e + 1) % n].direction, v[f].direction,
+                          v[(f + 1) % n].direction)) {
+                return std::pair{std::min(e, f), std::max(e, f)};
+            }
+        }
+        open.push_back(k);
+    }
+    return std::nullopt;
 }
 
 } // namespace
@@ -57,6 +131,11 @@ Result<SurfaceLoop> SurfaceLoop::create(std::vector<Vertex> vertices) {
             return make_error(ErrorCode::InvalidArgument,
                               std::format("surface loop arc {} is degenerate", i));
         }
+    }
+    if (const auto crossing = first_crossing(vertices)) {
+        return make_error(
+            ErrorCode::InvalidArgument,
+            std::format("surface loop arcs {} and {} cross", crossing->first, crossing->second));
     }
     return SurfaceLoop(std::move(vertices));
 }

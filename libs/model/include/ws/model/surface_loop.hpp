@@ -12,8 +12,8 @@ namespace ws::model {
 
 // A closed curve on the unit sphere through its vertices along great-circle arcs, enclosing the
 // region on its left: counter-clockwise seen from outside the sphere. Every vertex carries a
-// width, which varies linearly along each arc. The curve must not cross itself; how a crossing
-// curve classifies points is deterministic but not meaningful.
+// width, which varies linearly along each arc. The curve never crosses or touches itself, so
+// every point is inside or outside it by which side of its nearest arc it lies on.
 class SurfaceLoop {
 public:
     struct Vertex {
@@ -30,7 +30,8 @@ public:
     };
 
     // InvalidArgument unless there are at least three vertices, each a unit vector with a
-    // positive finite width, and no arc is degenerate (between equal or opposite directions).
+    // positive finite width, no arc is degenerate (between equal or opposite directions), and no
+    // two arcs cross, touch, or turn straight back on each other.
     [[nodiscard]] static Result<SurfaceLoop> create(std::vector<Vertex> vertices);
 
     [[nodiscard]] std::span<const Vertex> vertices() const noexcept { return vertices_; }

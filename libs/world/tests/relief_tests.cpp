@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numbers>
 #include <vector>
 
 using namespace ws::world;
@@ -47,6 +48,10 @@ TEST_CASE("sculpted relief rebuilds the simulated elevation", "[world][relief]")
     std::size_t local = 0;
     for (const model::Uplift& u : r.uplifts) {
         REQUIRE(model::is_valid(u));
+        // What an uplift raises lies within its cap, so the far side of the sphere is outside.
+        if (u.loop->cap_angle() < 0.5 * std::numbers::pi) {
+            REQUIRE(u.loop->nearest(u.loop->cap_centre() * -1.0).signed_angle > 0.0);
+        }
         local += model::influence(u).is_everywhere() ? 0U : 1U;
     }
     CHECK(local > r.uplifts.size() * 9 / 10);
@@ -91,5 +96,5 @@ TEST_CASE("sculpted relief is deterministic", "[world][relief][determinism]") {
         }
     }
     INFO("hash " << h);
-    CHECK(h == 0x4bb18b8710a28463ULL);
+    CHECK(h == 0xd8d66284f20704f5ULL);
 }

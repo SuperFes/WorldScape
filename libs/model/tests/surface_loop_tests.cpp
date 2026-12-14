@@ -159,3 +159,32 @@ TEST_CASE("nearest among listed edges matches every edge when the nearest is lis
         REQUIRE(some.width == all.width);
     }
 }
+
+TEST_CASE("surface loops that cross or fold back on themselves are refused", "[model][loop]") {
+    const auto at = [](double x, double y) {
+        return SurfaceLoop::Vertex{
+            .direction = ws::dmath::normalized(Vec3{.x = x, .y = y, .z = 1.0}), .width = 1.0};
+    };
+    // A figure eight: its two lobes turn opposite ways.
+    const auto eight = SurfaceLoop::create(
+        {at(0, 0), at(0.1, 0.1), at(0.1, -0.1), at(0, 0.001), at(-0.1, 0.1), at(-0.1, -0.1)});
+    REQUIRE_FALSE(eight);
+    CHECK(eight.error().code == ws::ErrorCode::InvalidArgument);
+    // A bow tie crossing in the middle of two arcs.
+    CHECK_FALSE(SurfaceLoop::create({at(0, 0), at(0.1, 0.1), at(0.1, 0), at(0, 0.1)}));
+    // A spike running straight back the way it came.
+    CHECK_FALSE(SurfaceLoop::create({at(0, 0), at(0.1, 0), at(0.2, 0), at(0.1, 0), at(0.1, 0.1)}));
+    // Two arcs touching at a vertex of a third.
+    CHECK_FALSE(
+        SurfaceLoop::create({at(0, 0), at(0.2, 0), at(0.1, 0.1), at(0.1, 0), at(0.05, 0.2)}));
+
+    // A comb with many teeth is simple however close they come.
+    std::vector<SurfaceLoop::Vertex> comb;
+    for (int i = 0; i < 40; ++i) {
+        comb.push_back(at(0.01 * i, 0.0));
+        comb.push_back(at((0.01 * i) + 0.005, 0.1));
+    }
+    comb.push_back(at(0.4, -0.05));
+    comb.push_back(at(0.0, -0.05));
+    CHECK(SurfaceLoop::create(comb));
+}
