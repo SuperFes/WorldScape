@@ -19,7 +19,7 @@ namespace ws::world {
 inline constexpr std::uint64_t generation_author = 0;
 
 // Bumped whenever the same settings would generate different operations.
-inline constexpr std::uint32_t generator_version = 5;
+inline constexpr std::uint32_t generator_version = 6;
 
 // What a planet is generated from, besides the seed and leaf size its store already holds. Sizes
 // of features follow from the radius; heights from the relief, the metres a tall mountain rises.

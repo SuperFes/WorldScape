@@ -6,6 +6,7 @@
 #include <ws/core/log.hpp>
 #include <ws/dmath/hash.hpp>
 #include <ws/dmath/math.hpp>
+#include <ws/dmath/quat.hpp>
 #include <ws/dmath/random.hpp>
 #include <ws/noise/fractal.hpp>
 
@@ -253,6 +254,13 @@ const Crust& Simulation::crust(CellId cell) const {
 
 double Simulation::elevation_km(CellId cell) const {
     return tectonics::elevation_km(crust(cell));
+}
+
+bool Simulation::in_seam(CellId cell) const {
+    const Plate& plate = impl_->plates[owner(cell)];
+    const Vec3 at =
+        dmath::rotate(dmath::conjugate(plate.motion.orientation), impl_->grid.centre(cell));
+    return !plate.crust.has(impl_->grid.nearest(at));
 }
 
 Summary Simulation::summary() const {

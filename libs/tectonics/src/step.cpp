@@ -303,16 +303,19 @@ private:
         std::ranges::sort(gaps_);
     }
 
-    // A gap goes to the plate showing most around it. If that plate and the next most common
-    // are moving apart, the gap is a spreading ridge and gets new ocean floor. Otherwise it is a
-    // seam where the grid's jagged cell outlines slide past each other: the cell shows the
-    // plate's crust from next door and no crust is made, which would otherwise add volume every
-    // step along every sliding boundary.
+    // A gap goes to the plate whose crust shows most around it. Where crust of two plates
+    // borders it and they are not moving apart, the gap is a seam where the grid's jagged cell
+    // outlines slide past each other: the cell shows the crust next door and none is made, which
+    // would otherwise add volume every step along every sliding boundary. Any other gap is open
+    // ground, however slowly it opened: a continent next door stretches into it, or else new
+    // ocean floor forms. Neighbours are judged by the crust found there this step, never by what
+    // another gap borrowed, so seams stay a cell wide.
     void fill_gaps() {
         const Crust ridge{
             .type = CrustType::Oceanic, .thickness_km = oceanic_thickness_km, .age_myr = 0.0};
+        const std::vector<PlateId> found = owner_;
         for (const CellId c : gaps_) {
-            const auto [first, second] = leading_plates(c);
+            const auto [first, second] = leading_plates(found, c);
             const PlateId plate = first != no_plate ? first : m_.owner[c];
             const CellId l = local_cell(plate, c);
             PlateCrust& crust = m_.plates[plate].crust;
@@ -322,33 +325,34 @@ private:
                 continue;
             }
             const auto next_door = std::ranges::find_if(
-                grid_.neighbours(c), [&](CellId n) { return owner_[n] == plate; });
-            const bool has_next_door = next_door != grid_.neighbours(c).end();
-            if (!opening(c, plate, second)) {
-                if (has_next_door) {
-                    local_[c] = local_[*next_door];
-                    continue;
-                }
-            } else if (has_next_door) {
-                // A continent pulled apart stretches before it breaks: the edge gives half its
-                // crust to the opening, keeping its volume, until too thin to stay continental.
-                Crust& edge = crust.at(local_[*next_door]);
-                if (edge.type == CrustType::Continental &&
-                    edge.thickness_km * 0.5 >= stretched_minimum_km) {
-                    edge.thickness_km *= 0.5;
-                    crust.add(l, edge);
-                    continue;
-                }
+                grid_.neighbours(c), [&](CellId n) { return found[n] == plate; });
+            if (next_door == grid_.neighbours(c).end()) {
+                crust.add(l, ridge);
+                continue;
+            }
+            if (second != no_plate && !opening(found, c, plate, second)) {
+                local_[c] = local_[*next_door];
+                continue;
+            }
+            // A continent pulled apart stretches before it breaks: the edge gives half its
+            // crust to the opening, keeping its volume, until too thin to stay continental.
+            Crust& edge = crust.at(local_[*next_door]);
+            if (edge.type == CrustType::Continental &&
+                edge.thickness_km * 0.5 >= stretched_minimum_km) {
+                edge.thickness_km *= 0.5;
+                crust.add(l, edge);
+                continue;
             }
             crust.add(l, ridge);
         }
     }
 
-    [[nodiscard]] std::array<PlateId, 2> leading_plates(CellId c) const {
+    [[nodiscard]] std::array<PlateId, 2> leading_plates(std::span<const PlateId> found,
+                                                        CellId c) const {
         SmallList<PlateId> plates;
         std::array<int, 8> counts{};
         for (const CellId n : grid_.neighbours(c)) {
-            const PlateId p = owner_[n];
+            const PlateId p = found[n];
             if (p == no_plate) {
                 continue;
             }
@@ -382,12 +386,10 @@ private:
         return best;
     }
 
-    [[nodiscard]] bool opening(CellId c, PlateId plate, PlateId other) const {
-        if (other == no_plate) {
-            return false;
-        }
+    [[nodiscard]] bool opening(std::span<const PlateId> found, CellId c, PlateId plate,
+                               PlateId other) const {
         const Vec3& at = grid_.centre(c);
-        const Vec3 normal = boundary_normal(grid_, owner_, c, plate, other);
+        const Vec3 normal = boundary_normal(grid_, found, c, plate, other);
         const double rate = dmath::dot(
             velocity(m_.plates[other].motion, at) - velocity(m_.plates[plate].motion, at), normal);
         return rate > threshold_;

@@ -73,6 +73,9 @@ public:
     [[nodiscard]] PlateId owner(geodesic::CellId cell) const;
     [[nodiscard]] const Crust& crust(geodesic::CellId cell) const;
     [[nodiscard]] double elevation_km(geodesic::CellId cell) const;
+    // Whether the cell lies in a seam where jagged plate outlines slide past each other: its
+    // plate has no crust there, so it shows the crust next door.
+    [[nodiscard]] bool in_seam(geodesic::CellId cell) const;
 
     [[nodiscard]] Summary summary() const;
 

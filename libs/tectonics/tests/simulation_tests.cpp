@@ -214,6 +214,31 @@ TEST_CASE("a long run settles into an Earth-like planet", "[tectonics]") {
     }
 }
 
+// Gaps only borrow crust from next door where two plates' jagged outlines meet and slide; any
+// wider opening gets crust of its own, so borrowed crust never smears across open ground.
+TEST_CASE("seams stay a cell wide between two plates", "[tectonics]") {
+    Settings s = small();
+    s.duration_myr = 150.0;
+    Simulation sim = unwrap(Simulation::create(s));
+    sim.run();
+    std::size_t seams = 0;
+    for (CellId c = 0; c < sim.grid().cell_count(); ++c) {
+        if (!sim.in_seam(c)) {
+            continue;
+        }
+        ++seams;
+        std::set<PlateId> beside;
+        for (const CellId n : sim.grid().neighbours(c)) {
+            if (!sim.in_seam(n)) {
+                beside.insert(sim.owner(n));
+            }
+        }
+        INFO("cell " << c);
+        CHECK(beside.size() >= 2);
+    }
+    CHECK(seams < sim.grid().cell_count() / 20);
+}
+
 TEST_CASE("stepping is deterministic", "[tectonics][determinism]") {
     Simulation a = unwrap(Simulation::create(small()));
     Simulation b = unwrap(Simulation::create(small()));
@@ -223,5 +248,5 @@ TEST_CASE("stepping is deterministic", "[tectonics][determinism]") {
     }
     CHECK(world_hash(a) == world_hash(b));
     INFO("hash " << std::to_string(world_hash(a)));
-    CHECK(world_hash(a) == 0xd25b5df6f273b0e1ULL);
+    CHECK(world_hash(a) == 0x9567100155683f7aULL);
 }
