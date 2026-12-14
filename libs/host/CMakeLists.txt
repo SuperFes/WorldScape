@@ -4,7 +4,8 @@ ws_add_library(host
         src/host.cpp
     DEPENDS
         ws::core
-        ws::engine)
+        ws::engine
+        ws::world_module)
 
 ws_add_tests(host
     tests/host_tests.cpp)

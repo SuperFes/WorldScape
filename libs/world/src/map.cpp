@@ -97,6 +97,10 @@ private:
                                                        .y = n[1] >> terrain::chunk_log2,
                                                        .z = n[2] >> terrain::chunk_log2});
         WS_ASSERT(key.has_value(), "lattice nodes lie inside the octree");
+        // Neighbouring lookups nearly always land in the chunk used last.
+        if (last_ != cache_.end() && last_->first == key->bits()) {
+            return sample(last_->second.chunk, n);
+        }
         auto found = cache_.find(key->bits());
         if (found == cache_.end()) {
             if (cache_.size() >= cache_limit) {
@@ -110,16 +114,25 @@ private:
             found = cache_.emplace(key->bits(), Cached{.chunk = std::move(*chunk)}).first;
         }
         found->second.used = ++clock_;
+        last_ = found;
+        return sample(found->second.chunk, n);
+    }
+
+    [[nodiscard]] double sample(const terrain::Chunk& chunk,
+                                const std::array<std::uint64_t, 3>& n) const {
         constexpr std::uint64_t mask = terrain::chunk_edge - 1;
-        const terrain::Sample s = found->second.chunk.samples.at(
-            static_cast<unsigned>(n[0] & mask), static_cast<unsigned>(n[1] & mask),
-            static_cast<unsigned>(n[2] & mask));
+        const terrain::Sample s =
+            chunk.samples.at(static_cast<unsigned>(n[0] & mask), static_cast<unsigned>(n[1] & mask),
+                             static_cast<unsigned>(n[2] & mask));
         return terrain::distance_spacings(s.distance) * spacing_m_;
     }
 
     void evict() {
         const auto oldest = std::ranges::min_element(
             cache_, {}, [](const auto& entry) { return entry.second.used; });
+        if (oldest == last_) {
+            last_ = cache_.end();
+        }
         cache_.erase(oldest);
     }
 
@@ -129,6 +142,7 @@ private:
     std::uint64_t nodes_;
     Vec3 origin_;
     std::map<U128, Cached> cache_;
+    std::map<U128, Cached>::iterator last_ = cache_.end();
     std::uint64_t clock_ = 0;
     std::size_t loads_ = 0;
 };
@@ -164,7 +178,7 @@ Result<Column> trace(StoredField& field, const Vec3& dir, double top, double rad
         }
     }
     double below = r;
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < 10; ++i) {
         const double mid = 0.5 * (above + below);
         auto m = field.distance(dir * mid);
         if (!m) {

@@ -1,6 +1,7 @@
 #include <ws/host/host.hpp>
 
 #include <ws/core/config.hpp>
+#include <ws/world_module/world_module.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -152,4 +153,10 @@ TEST_CASE("the shipped config is valid", "[host]") {
     auto config = ws::Config::load(std::filesystem::path(WS_SOURCE_DIR) / "config/worldscape.toml");
     REQUIRE(config);
     CHECK(config->get<std::vector<std::string>>("engine.modules"));
+    const auto world = config->section("modules.world");
+    REQUIRE(world);
+    CHECK(ws::world_module::read_world_config(*world, {.config_dir = "", .var = "var"}));
+    ws::engine::ModuleCatalog catalog;
+    REQUIRE(ws::host::register_builtin_modules(catalog));
+    CHECK(catalog.find("world") != nullptr);
 }

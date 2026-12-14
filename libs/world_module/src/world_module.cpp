@@ -1,0 +1,256 @@
+#include <ws/world_module/world_module.hpp>
+
+#include <ws/core/assert.hpp>
+#include <ws/core/log.hpp>
+#include <ws/image/image.hpp>
+
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <format>
+#include <limits>
+#include <string_view>
+#include <system_error>
+
+namespace ws::world_module {
+
+namespace {
+
+constexpr std::array<std::string_view, 8> known_keys{"file",        "seed",        "radius_m",
+                                                     "headroom_m",  "leaf_size_m", "relief_m",
+                                                     "sea_level_m", "map_width"};
+
+// Reads settings in turn and keeps the first failure, so a section is checked once at the end.
+class Settings {
+public:
+    explicit Settings(const Config& config) : config_(config) {}
+
+    template <typename T>
+    T get(std::string_view key) {
+        return take(config_.get<T>(key));
+    }
+    template <typename T>
+    T get_or(std::string_view key, T fallback) {
+        return take(config_.get_or<T>(key, std::move(fallback)));
+    }
+    [[nodiscard]] Status status() const {
+        if (error_) {
+            return std::unexpected{*error_};
+        }
+        return {};
+    }
+
+private:
+    template <typename T>
+    T take(Result<T> value) {
+        if (!value) {
+            if (!error_) {
+                error_ = std::move(value.error());
+            }
+            return T{};
+        }
+        return std::move(*value);
+    }
+
+    const Config& config_;
+    std::optional<Error> error_;
+};
+
+double elapsed_ms(std::chrono::steady_clock::time_point since) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since)
+        .count();
+}
+
+// Opens the planet's file, or creates it when there is none yet; an existing file must hold the
+// planet the config describes.
+Result<terrain_store::TerrainStore> open_or_create(const std::filesystem::path& file,
+                                                   const terrain_store::PlanetIdentity& planet,
+                                                   log::ChannelId channel) {
+    std::error_code ec;
+    if (std::filesystem::exists(file, ec)) {
+        auto store = terrain_store::TerrainStore::open(file);
+        if (!store) {
+            return store;
+        }
+        if (store->planet() != planet) {
+            return make_error(ErrorCode::InvalidArgument,
+                              std::format("'{}' holds planet {} with seed {}, but the config "
+                                          "describes {} with seed {}",
+                                          file.string(), store->planet().frame.describe(),
+                                          store->planet().seed, planet.frame.describe(),
+                                          planet.seed));
+        }
+        log::info(channel, "opened {}", file.string());
+        return store;
+    }
+    if (ec) {
+        return make_error(ErrorCode::Io,
+                          std::format("cannot check '{}': {}", file.string(), ec.message()));
+    }
+    std::filesystem::create_directories(file.parent_path(), ec);
+    if (ec) {
+        return make_error(ErrorCode::Io, std::format("cannot create '{}': {}",
+                                                     file.parent_path().string(), ec.message()));
+    }
+    log::info(channel, "creating {}", file.string());
+    return terrain_store::TerrainStore::create(file, planet);
+}
+
+} // namespace
+
+Result<WorldConfig> read_world_config(const Config& section, const engine::ModulePaths& paths) {
+    if (auto known = section.check_keys(known_keys); !known) {
+        return std::unexpected{std::move(known.error())};
+    }
+    Settings read{section};
+    const auto file = read.get_or<std::string>("file", "world/planet.wsterrain");
+    const auto seed = read.get<std::int64_t>("seed");
+    const auto radius = read.get_or<double>("radius_m", 12'500.0);
+    const auto headroom = read.get_or<double>("headroom_m", 3'000.0);
+    const auto leaf = read.get_or<double>("leaf_size_m", 0.25);
+    const auto relief = read.get_or<double>("relief_m", 1'000.0);
+    const auto sea = read.get_or<double>("sea_level_m", 0.0);
+    const auto map_width = read.get_or<std::int64_t>("map_width", 1024);
+    if (auto status = read.status(); !status) {
+        return std::unexpected{std::move(status.error())};
+    }
+    if (seed < 0) {
+        return make_error(
+            ErrorCode::InvalidArgument,
+            std::format("{}: '{}.seed' must not be negative", section.source(), section.prefix()));
+    }
+    constexpr std::int64_t widest_map = 1 << 15;
+    if (map_width < 0 || map_width > widest_map || map_width % 2 != 0 || map_width == 1) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::format("{}: '{}.map_width' must be 0 or an even width up to {}",
+                                      section.source(), section.prefix(), widest_map));
+    }
+    WorldConfig config{
+        .file = std::filesystem::path{file},
+        .seed = static_cast<std::uint64_t>(seed),
+        .extent = {.radius_m = radius, .headroom_m = headroom, .leaf_size_m = leaf},
+        .generation = {.radius_m = radius, .relief_m = relief},
+        .sea_level_m = sea,
+        .map_width = static_cast<std::uint32_t>(map_width),
+    };
+    if (config.file.is_relative()) {
+        config.file = (paths.var / config.file).lexically_normal();
+    }
+    if (auto valid = world::validate(config.generation); !valid) {
+        return std::unexpected{std::move(valid.error())};
+    }
+    if (!std::isfinite(config.sea_level_m) || std::abs(config.sea_level_m) >= relief * 2.0) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::format("{}: '{}.sea_level_m' must lie within twice the relief",
+                                      section.source(), section.prefix()));
+    }
+    return config;
+}
+
+Status WorldModule::start(engine::ModuleContext& context) {
+    auto config = read_world_config(context.config(), context.paths());
+    if (!config) {
+        return std::unexpected{std::move(config.error())};
+    }
+    auto frame = spatial::OctreeFrame::for_planet({}, config->extent);
+    if (!frame) {
+        return std::unexpected{std::move(frame.error())};
+    }
+    auto store =
+        open_or_create(config->file, {.frame = *frame, .seed = config->seed}, context.channel());
+    if (!store) {
+        return std::unexpected{std::move(store.error())};
+    }
+    store_ = std::make_unique<terrain_store::TerrainStore>(std::move(*store));
+
+    const auto generating = std::chrono::steady_clock::now();
+    auto generated = world::generate(*store_, config->generation);
+    if (!generated) {
+        return std::unexpected{std::move(generated.error())};
+    }
+    generated_ = *generated;
+    log::info(context.channel(), "{} in {:.1f} ms",
+              generated->created ? std::format("generated {} operations", generated->operations)
+                                 : std::string{"planet already generated"},
+              elapsed_ms(generating));
+
+    if (config->map_width > 0) {
+        const auto drawing = std::chrono::steady_clock::now();
+        auto map = world::render_map(*store_, {.width = config->map_width,
+                                               .radius_m = config->generation.radius_m,
+                                               .relief_m = config->generation.relief_m,
+                                               .sea_level_m = config->sea_level_m});
+        if (!map) {
+            return std::unexpected{std::move(map.error())};
+        }
+        map_png_ = image::encode_png(map->image);
+        map_ = std::move(*map);
+        log::info(context.channel(), "map drawn in {:.1f} ms", elapsed_ms(drawing));
+    }
+    config_ = std::move(*config);
+
+    reporter_ = &context.reporter();
+    provider_ = reporter_->add_provider([this](report::Report& report) {
+        if (!map_png_.empty()) {
+            report.attach("world-map.png", map_png_);
+        }
+    });
+    return {};
+}
+
+void WorldModule::stop() noexcept {
+    if (reporter_ != nullptr) {
+        reporter_->remove_provider(provider_);
+        reporter_ = nullptr;
+    }
+    store_.reset();
+}
+
+void WorldModule::report(report::Section& section) const {
+    if (!config_ || !store_) {
+        section.add("state", "not running");
+        return;
+    }
+    section.add("file", config_->file.string());
+    section.add("planet", store_->planet().frame.describe());
+    section.add("seed", std::to_string(store_->planet().seed));
+    section.add("generation", std::format("radius {} m, relief {} m, generator {}{}",
+                                          config_->generation.radius_m,
+                                          config_->generation.relief_m, world::generator_version,
+                                          generated_.created ? ", generated this run" : ""));
+    section.add("store", store_->describe());
+    if (map_) {
+        section.add("map", std::format("{}x{} from depth {}, {} chunks read, ground {:.1f} to "
+                                       "{:.1f} m, sea level {} m",
+                                       map_->image.width(), map_->image.height(), map_->depth,
+                                       map_->chunks, map_->lowest_m, map_->highest_m,
+                                       config_->sea_level_m));
+        if (map_->open_columns + map_->buried_columns > 0) {
+            section.add("map problems",
+                        std::format("{} columns found no ground, {} were buried to the top",
+                                    map_->open_columns, map_->buried_columns));
+        }
+    }
+}
+
+terrain_store::TerrainStore& WorldModule::store() {
+    WS_ASSERT(store_ != nullptr, "the world module is not running");
+    return *store_;
+}
+
+const WorldConfig& WorldModule::config() const {
+    WS_ASSERT(config_.has_value(), "the world module is not running");
+    return *config_;
+}
+
+engine::ModuleInfo world_module_info() {
+    return engine::ModuleInfo{
+        .name = "world",
+        .description = "the planet: its stored history and terrain, generated on first use",
+        .requires_modules = {},
+        .optional_modules = {},
+        .create = [] { return std::make_unique<WorldModule>(); },
+    };
+}
+
+} // namespace ws::world_module

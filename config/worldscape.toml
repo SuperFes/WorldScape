@@ -14,4 +14,14 @@ keep = 5
 # world = "debug"
 
 [engine]
-modules = []
+modules = ["world"]
+
+[modules.world]
+file = "world/planet.wsterrain"  # inside [paths].var
+seed = 1
+radius_m = 12500
+headroom_m = 3000       # room above the surface for relief and building
+leaf_size_m = 0.25      # finest detail; a power of two
+relief_m = 1000         # how far a tall mountain rises
+sea_level_m = 0
+map_width = 1024        # map drawn at startup and attached to reports; 0 for none
