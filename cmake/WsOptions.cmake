@@ -27,7 +27,8 @@ function(ws_target_defaults target)
     set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
 
     if(MSVC)
-        target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus /Zc:preprocessor)
+        # /fp:precise keeps IEEE semantics and never contracts a*b+c, matching -ffp-contract=off.
+        target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus /Zc:preprocessor /fp:precise)
         if(WS_WARNINGS_AS_ERRORS)
             target_compile_options(${target} PRIVATE /WX)
         endif()
@@ -52,8 +53,10 @@ function(ws_target_defaults target)
         # Bounds and precondition checks in the standard library, in every build type.
         target_compile_definitions(${target} PRIVATE
             _GLIBCXX_ASSERTIONS
-            $<IF:$<CONFIG:Debug>,_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG,_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST>
-            $<$<NOT:$<CONFIG:Debug>>:_FORTIFY_SOURCE=3>)
+            $<IF:$<CONFIG:Debug>,_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG,_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST>)
+        # Some toolchains predefine a lower level; undefine first so ours wins without a warning.
+        target_compile_options(${target} PRIVATE
+            "$<$<NOT:$<CONFIG:Debug>>:-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=3>")
     endif()
 endfunction()
 
