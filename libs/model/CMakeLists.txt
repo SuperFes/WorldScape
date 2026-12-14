@@ -5,6 +5,7 @@ ws_add_library(model
         src/operation.cpp
         src/operation_codec.cpp
         src/shape.cpp
+        src/surface_loop.cpp
     DEPENDS
         ws::core
         ws::dmath
@@ -17,4 +18,5 @@ ws_add_tests(model
     tests/chunk_tests.cpp
     tests/evaluate_tests.cpp
     tests/operation_codec_tests.cpp
-    tests/shape_tests.cpp)
+    tests/shape_tests.cpp
+    tests/surface_loop_tests.cpp)
