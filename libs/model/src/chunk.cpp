@@ -1,7 +1,5 @@
 #include <ws/model/chunk.hpp>
 
-#include "overloaded.hpp"
-
 #include <ws/model/evaluate.hpp>
 #include <ws/spatial/units.hpp>
 
@@ -10,23 +8,11 @@
 
 namespace ws::model {
 
-using detail::Overloaded;
-
 namespace {
 
 // Distances this many sample spacings from the surface or farther are stored saturated.
 constexpr double saturation_spacings =
     static_cast<double>(terrain::distance_max) / terrain::distance_steps_per_spacing;
-
-// How far the operation can move a distance anywhere.
-double reach(const Operation& op) {
-    return std::visit(Overloaded{
-                          [](const ShapeOp& o) { return 1.25 * o.blend; },
-                          [](const Displace& o) { return o.amplitude; },
-                          [](const Paint&) { return 0.0; },
-                      },
-                      op);
-}
 
 double box_gap(const Box& a, const Box& b) noexcept {
     const auto axis = [](double lo0, double hi0, double lo1, double hi1) {
@@ -66,8 +52,7 @@ Result<ChunkFrame> chunk_frame(const terrain::ChunkLayout& layout, spatial::Cell
     };
 }
 
-std::vector<Operation> relevant_operations(std::span<const Operation> ops,
-                                           const ChunkFrame& frame) {
+std::vector<bool> relevant_mask(std::span<const Operation> ops, const ChunkFrame& frame) {
     std::vector<bool> keep(ops.size(), false);
     double later_reach = 0.0;
     const double saturation = saturation_spacings * frame.spacing;
@@ -80,6 +65,12 @@ std::vector<Operation> relevant_operations(std::span<const Operation> ops,
             later_reach += reach(op);
         }
     }
+    return keep;
+}
+
+std::vector<Operation> relevant_operations(std::span<const Operation> ops,
+                                           const ChunkFrame& frame) {
+    const std::vector<bool> keep = relevant_mask(ops, frame);
     std::vector<Operation> kept;
     for (std::size_t i = 0; i < ops.size(); ++i) {
         if (keep[i]) {

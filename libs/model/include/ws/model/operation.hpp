@@ -82,4 +82,7 @@ using Operation = std::variant<ShapeOp, Displace, Paint>;
 // new distance are at least as far from zero as the point is from the box.
 [[nodiscard]] Box influence(const Operation& op);
 
+// How far the operation can move the distance at any point, in either direction.
+[[nodiscard]] double reach(const Operation& op);
+
 } // namespace ws::model

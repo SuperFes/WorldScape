@@ -31,6 +31,9 @@ struct ChunkFrame {
 // reaches, plus however far the operations kept after it can still move surfaces.
 [[nodiscard]] std::vector<Operation> relevant_operations(std::span<const Operation> ops,
                                                          const ChunkFrame& frame);
+// The same choice as one flag per operation.
+[[nodiscard]] std::vector<bool> relevant_mask(std::span<const Operation> ops,
+                                              const ChunkFrame& frame);
 
 // The chunk's samples from the whole history; the same whether or not `ops` was narrowed with
 // relevant_operations() first.

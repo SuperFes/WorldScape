@@ -60,4 +60,14 @@ Box influence(const Operation& op) {
                       op);
 }
 
+double reach(const Operation& op) {
+    return std::visit(Overloaded{
+                          // A blended seam moves surfaces by up to 1.25 times its radius.
+                          [](const ShapeOp& o) { return 1.25 * o.blend; },
+                          [](const Displace& o) { return o.amplitude; },
+                          [](const Paint&) { return 0.0; },
+                      },
+                      op);
+}
+
 } // namespace ws::model
