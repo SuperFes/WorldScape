@@ -389,6 +389,32 @@ TEST_CASE("terrain store finds exactly the edits that overlap a region", "[terra
     }
 }
 
+TEST_CASE("terrain store commits a batch whole or not at all", "[terrain_store][edits]") {
+    auto store = memory_store();
+    const auto first = unwrap(store.append_edit(edit_in(box_m(store, 1, 1, 1, 2, 2, 2))));
+
+    const auto sequences =
+        unwrap(store.commit({.edits = {edit_in(box_m(store, 3, 3, 3, 4, 4, 4)),
+                                       edit_in(box_m(store, 5, 5, 5, 6, 6, 6))},
+                             .data = {{.name = "generation", .data = payload_of({1, 2})}}}));
+    CHECK(sequences == std::vector<std::uint64_t>{first + 1, first + 2});
+    CHECK(unwrap(store.get_planet_data("generation")) == payload_of({1, 2}));
+
+    // The second edit is refused, so neither it, the first, nor the data is kept.
+    CHECK(store
+              .commit({.edits = {edit_in(box_m(store, 7, 7, 7, 8, 8, 8)),
+                                 edit_in(box_m(store, 9, 9, 9, 9, 9, 9))},
+                       .data = {{.name = "generation", .data = payload_of({3})}}})
+              .error()
+              .code == ws::ErrorCode::InvalidArgument);
+    CHECK(unwrap(store.latest_edit_sequence()) == first + 2);
+    CHECK(unwrap(store.get_planet_data("generation")) == payload_of({1, 2}));
+    CHECK(store.commit({.edits = {}, .data = {{.name = "Bad Name", .data = {}}}}).error().code ==
+          ws::ErrorCode::InvalidArgument);
+
+    CHECK(unwrap(store.commit({})).empty());
+}
+
 TEST_CASE("terrain store never reuses an edit sequence", "[terrain_store][edits]") {
     const ws::testing::TempDir dir{"terrain_store_sequence"};
     const auto file = dir.path() / "planet.wsterrain";

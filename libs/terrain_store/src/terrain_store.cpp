@@ -349,6 +349,9 @@ struct TerrainStore::Impl {
     terrain::ChunkLayout layout;
 
     Status put(const terrain::Chunk& chunk);
+    // Without a transaction or the lock, which the caller holds.
+    Result<std::int64_t> insert_edit(const EditRequest& edit);
+    Status put_data(std::string_view name, std::span<const std::byte> data);
     // Edits after `after_sequence` whose bounds overlap `region`, found through the index under
     // `cells`, which must together cover the region.
     Result<std::vector<EditRecord>> edits_reaching(std::span<const spatial::CellKey> cells,
@@ -641,7 +644,7 @@ constexpr std::uint64_t max_sequence = std::numeric_limits<std::int64_t>::max();
 
 } // namespace
 
-Result<std::uint64_t> TerrainStore::append_edit(const EditRequest& edit) {
+Result<std::int64_t> TerrainStore::Impl::insert_edit(const EditRequest& edit) {
     const auto& b = edit.bounds;
     if (b.min.x >= b.max.x || b.min.y >= b.max.y || b.min.z >= b.max.z) {
         return make_error(ErrorCode::InvalidArgument, "edit bounds are empty");
@@ -651,21 +654,15 @@ Result<std::uint64_t> TerrainStore::append_edit(const EditRequest& edit) {
                           std::format("edit payload of {} bytes exceeds {}", edit.payload.size(),
                                       max_edit_payload));
     }
-    const std::scoped_lock lock{impl_->mutex};
-    const auto span = index_span(impl_->layout, b);
+    const auto span = index_span(layout, b);
     if (!span) {
         return make_error(ErrorCode::OutOfRange, "edit bounds lie outside the planet's octree");
     }
     if (edit.author > max_sequence) {
         return make_error(ErrorCode::OutOfRange, "author id does not fit the store");
     }
-
-    auto tx = sqlite::Transaction::begin(impl_->db);
-    if (!tx) {
-        return std::unexpected{std::move(tx.error())};
-    }
     {
-        const Using insert{impl_->statements.insert_edit};
+        const Using insert{statements.insert_edit};
         for (const auto& bound :
              {insert->bind_int(1, now_ms()),
               insert->bind_int(2, static_cast<std::int64_t>(edit.author)),
@@ -681,9 +678,9 @@ Result<std::uint64_t> TerrainStore::append_edit(const EditRequest& edit) {
             return std::unexpected{std::move(ran.error())};
         }
     }
-    const std::int64_t sequence = impl_->db.last_insert_rowid();
+    const std::int64_t sequence = db.last_insert_rowid();
     for (const auto cell : span->keys()) {
-        const Using index{impl_->statements.insert_edit_cell};
+        const Using index{statements.insert_edit_cell};
         for (const auto& bound :
              {index->bind_blob(1, key_blob(cell.bits())), index->bind_int(2, sequence)}) {
             if (!bound) {
@@ -694,12 +691,48 @@ Result<std::uint64_t> TerrainStore::append_edit(const EditRequest& edit) {
             return std::unexpected{std::move(ran.error())};
         }
     }
+    log::debug(channel(), "edit {} kind {} by {} indexed under {} cells at depth {}", sequence,
+               edit.kind, edit.author, span->keys().size(), span->depth);
+    return sequence;
+}
+
+Result<std::uint64_t> TerrainStore::append_edit(const EditRequest& edit) {
+    auto sequences = commit(Batch{.edits = {edit}, .data = {}});
+    if (!sequences) {
+        return std::unexpected{std::move(sequences.error())};
+    }
+    return sequences->front();
+}
+
+Result<std::vector<std::uint64_t>> TerrainStore::commit(const Batch& batch) {
+    for (const auto& datum : batch.data) {
+        if (auto valid = check_data_name(datum.name); !valid) {
+            return std::unexpected{std::move(valid.error())};
+        }
+    }
+    const std::scoped_lock lock{impl_->mutex};
+    auto tx = sqlite::Transaction::begin(impl_->db);
+    if (!tx) {
+        return std::unexpected{std::move(tx.error())};
+    }
+    for (const auto& datum : batch.data) {
+        if (auto put = impl_->put_data(datum.name, datum.data); !put) {
+            return std::unexpected{std::move(put.error())};
+        }
+    }
+    std::vector<std::uint64_t> sequences;
+    sequences.reserve(batch.edits.size());
+    for (const auto& edit : batch.edits) {
+        auto sequence = impl_->insert_edit(edit);
+        if (!sequence) {
+            return std::unexpected{std::move(sequence.error())};
+        }
+        sequences.push_back(static_cast<std::uint64_t>(*sequence));
+    }
     if (auto committed = tx->commit(); !committed) {
         return std::unexpected{std::move(committed.error())};
     }
-    log::debug(channel(), "edit {} kind {} by {} indexed under {} cells at depth {}", sequence,
-               edit.kind, edit.author, span->keys().size(), span->depth);
-    return static_cast<std::uint64_t>(sequence);
+    return sequences;
 }
 
 namespace {
@@ -871,12 +904,8 @@ Result<std::uint64_t> TerrainStore::latest_edit_sequence() {
     return static_cast<std::uint64_t>(*latest);
 }
 
-Status TerrainStore::put_planet_data(std::string_view name, std::span<const std::byte> data) {
-    if (auto valid = check_data_name(name); !valid) {
-        return valid;
-    }
-    const std::scoped_lock lock{impl_->mutex};
-    const Using put{impl_->statements.put_data};
+Status TerrainStore::Impl::put_data(std::string_view name, std::span<const std::byte> data) {
+    const Using put{statements.put_data};
     if (auto bound = put->bind_text(1, name); !bound) {
         return bound;
     }
@@ -888,6 +917,14 @@ Status TerrainStore::put_planet_data(std::string_view name, std::span<const std:
     }
     log::debug(channel(), "planet data '{}' stored, {} bytes", name, data.size());
     return {};
+}
+
+Status TerrainStore::put_planet_data(std::string_view name, std::span<const std::byte> data) {
+    if (auto valid = check_data_name(name); !valid) {
+        return valid;
+    }
+    const std::scoped_lock lock{impl_->mutex};
+    return impl_->put_data(name, data);
 }
 
 Result<std::optional<std::vector<std::byte>>> TerrainStore::get_planet_data(std::string_view name) {

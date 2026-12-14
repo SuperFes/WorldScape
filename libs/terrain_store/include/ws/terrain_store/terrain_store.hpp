@@ -36,6 +36,18 @@ struct EditRequest {
     std::vector<std::byte> payload;
 };
 
+// Named planet data, as put_planet_data() takes it.
+struct PlanetDatum {
+    std::string name;
+    std::vector<std::byte> data;
+};
+
+// Changes committed together or not at all.
+struct Batch {
+    std::vector<EditRequest> edits;
+    std::vector<PlanetDatum> data;
+};
+
 // A stored edit. Sequences start at 1, only increase and are never reused, so a chunk stamped
 // with sequence n has every edit up to n applied.
 struct EditRecord {
@@ -100,6 +112,9 @@ public:
     // Appends to the edit log and returns the new edit's sequence. The bounds must be non-empty
     // and overlap the planet's root.
     [[nodiscard]] Result<std::uint64_t> append_edit(const EditRequest& edit);
+    // Stores the batch's planet data and appends its edits in order, all in one transaction;
+    // returns the edits' sequences. If anything is refused, nothing is kept.
+    [[nodiscard]] Result<std::vector<std::uint64_t>> commit(const Batch& batch);
     [[nodiscard]] Result<std::optional<EditRecord>> get_edit(std::uint64_t sequence);
     // Edits after `after_sequence` whose bounds intersect `chunk`, in sequence order: what must be
     // replayed onto a copy of the chunk stamped with `after_sequence`.
