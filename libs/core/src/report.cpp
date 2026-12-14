@@ -1,5 +1,8 @@
 #include <ws/core/report.hpp>
 
+#include <ws/core/assert.hpp>
+#include <ws/core/file.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <format>
@@ -60,6 +63,22 @@ Section& Report::section(std::string_view name) {
         return *found;
     }
     return sections_.emplace_back(std::string(name));
+}
+
+void Report::attach(std::string name, std::vector<std::byte> data) {
+    const bool plain =
+        !name.empty() && name.front() != '.' && std::ranges::all_of(name, [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+                   c == '-';
+        });
+    WS_ASSERT(plain, "report attachment names are plain file names");
+    const auto existing =
+        std::ranges::find(attachments_, name, [](const Attachment& a) { return a.name; });
+    if (existing != attachments_.end()) {
+        existing->data = std::move(data);
+        return;
+    }
+    attachments_.push_back({.name = std::move(name), .data = std::move(data)});
 }
 
 std::string Report::render() const {
@@ -192,13 +211,25 @@ Result<std::filesystem::path> Reporter::write(const std::filesystem::path& direc
     }
     const auto now =
         std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
-    auto path = directory / std::format("report-{:%Y%m%d-%H%M%S}Z-{}.txt", now, slug);
+    const auto stem = std::format("report-{:%Y%m%d-%H%M%S}Z-{}", now, slug);
+    auto path = directory / (stem + ".txt");
+
+    Report report = make(reason);
+    if (!report.attachments().empty()) {
+        auto& listed = report.section("attachments");
+        for (const auto& attachment : report.attachments()) {
+            const auto file = directory / std::format("{}-{}", stem, attachment.name);
+            const Status written = write_file(file, attachment.data);
+            listed.add(attachment.name,
+                       written ? file.filename().string() : written.error().describe());
+        }
+    }
 
     std::ofstream out(path, std::ios::out | std::ios::trunc);
     if (!out) {
         return make_error(ErrorCode::Io, std::format("cannot write report '{}'", path.string()));
     }
-    out << make(reason).render();
+    out << report.render();
     if (!out) {
         return make_error(ErrorCode::Io, std::format("failed writing report '{}'", path.string()));
     }

@@ -22,7 +22,8 @@ namespace ws::engine {
 //   seed = 42
 class ModuleHost {
 public:
-    ModuleHost(const ModuleCatalog& catalog, log::Logger& logger, report::Reporter& reporter);
+    ModuleHost(const ModuleCatalog& catalog, log::Logger& logger, report::Reporter& reporter,
+               ModulePaths paths);
     ModuleHost(const ModuleHost&) = delete;
     ModuleHost& operator=(const ModuleHost&) = delete;
     ModuleHost(ModuleHost&&) = delete;
@@ -53,6 +54,7 @@ private:
     const ModuleCatalog& catalog_;
     log::Logger& logger_;
     report::Reporter& reporter_;
+    ModulePaths paths_;
     log::ChannelId channel_;
     report::Reporter::ProviderId provider_;
     std::vector<Running> running_;

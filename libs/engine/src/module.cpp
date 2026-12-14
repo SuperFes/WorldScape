@@ -42,9 +42,9 @@ std::vector<std::string> ModuleCatalog::names() const {
 }
 
 ModuleContext::ModuleContext(ModuleHost& host, const ModuleInfo& info, Config config,
-                             log::ChannelId channel, report::Reporter& reporter)
-    : host_(host), info_(info), config_(std::move(config)), channel_(channel), reporter_(reporter) {
-}
+                             log::ChannelId channel, report::Reporter& reporter, ModulePaths paths)
+    : host_(host), info_(info), config_(std::move(config)), channel_(channel), reporter_(reporter),
+      paths_(std::move(paths)) {}
 
 bool ModuleContext::has(std::string_view name) const {
     return lookup(name).has_value();

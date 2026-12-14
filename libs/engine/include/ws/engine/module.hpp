@@ -5,6 +5,7 @@
 #include <ws/core/report.hpp>
 #include <ws/core/result.hpp>
 
+#include <filesystem>
 #include <format>
 #include <functional>
 #include <memory>
@@ -35,6 +36,13 @@ public:
     virtual void report(report::Section& /*section*/) const {}
 };
 
+// Where a run keeps its files: the directory of the config file, against which configured paths
+// are resolved, and the directory for runtime output (logs, reports, worlds).
+struct ModulePaths {
+    std::filesystem::path config_dir;
+    std::filesystem::path var;
+};
+
 struct ModuleInfo {
     std::string name;
     std::string description;
@@ -62,11 +70,12 @@ private:
 class ModuleContext {
 public:
     ModuleContext(ModuleHost& host, const ModuleInfo& info, Config config, log::ChannelId channel,
-                  report::Reporter& reporter);
+                  report::Reporter& reporter, ModulePaths paths);
 
     [[nodiscard]] const Config& config() const noexcept { return config_; }
     [[nodiscard]] log::ChannelId channel() const noexcept { return channel_; }
     [[nodiscard]] report::Reporter& reporter() const noexcept { return reporter_; }
+    [[nodiscard]] const ModulePaths& paths() const noexcept { return paths_; }
 
     // A running dependency by name and type. Asking for a module not declared as required or
     // optional is an error, so dependencies are always visible in ModuleInfo.
@@ -84,6 +93,7 @@ private:
     Config config_;
     log::ChannelId channel_;
     report::Reporter& reporter_;
+    ModulePaths paths_;
 };
 
 template <typename T>

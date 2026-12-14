@@ -39,13 +39,26 @@ private:
 
 class Report {
 public:
+    struct Attachment {
+        std::string name;
+        std::vector<std::byte> data;
+    };
+
     // Sections keep the order they were first requested in.
     Section& section(std::string_view name);
     [[nodiscard]] std::string render() const;
     [[nodiscard]] std::size_t section_count() const noexcept { return sections_.size(); }
 
+    // A file written beside the report, such as an image. Names are file names made of
+    // [a-z0-9._-] not starting with '.'; attaching a name again replaces the earlier file.
+    void attach(std::string name, std::vector<std::byte> data);
+    [[nodiscard]] const std::vector<Attachment>& attachments() const noexcept {
+        return attachments_;
+    }
+
 private:
     std::vector<Section> sections_;
+    std::vector<Attachment> attachments_;
 };
 
 // What any build of the engine knows about itself and the machine it runs on.
@@ -69,7 +82,9 @@ public:
     void remove_provider(ProviderId id);
 
     [[nodiscard]] Report make(std::string_view reason) const;
-    // Writes <directory>/report-<UTC timestamp>-<reason>.txt and returns its path.
+    // Writes <directory>/report-<UTC timestamp>-<reason>.txt and returns its path. Attachments go
+    // beside it as report-<UTC timestamp>-<reason>-<name>; one that cannot be written is noted in
+    // the report instead of failing it.
     [[nodiscard]] Result<std::filesystem::path> write(const std::filesystem::path& directory,
                                                       std::string_view reason) const;
 

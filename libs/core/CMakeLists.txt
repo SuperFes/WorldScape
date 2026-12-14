@@ -5,6 +5,7 @@ ws_add_library(core
         src/bytes.cpp
         src/config.cpp
         src/crash.cpp
+        src/file.cpp
         src/log.cpp
         src/log_config.cpp
         src/log_sinks.cpp
@@ -20,6 +21,7 @@ ws_add_tests(core
     tests/checked_tests.cpp
     tests/config_tests.cpp
     tests/crash_tests.cpp
+    tests/file_tests.cpp
     tests/log_tests.cpp
     tests/report_tests.cpp
     tests/result_tests.cpp

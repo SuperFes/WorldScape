@@ -70,6 +70,20 @@ private:
     Journal& journal_;
 };
 
+// Keeps the paths it was started with.
+class PathsModule : public Module {
+public:
+    explicit PathsModule(ws::engine::ModulePaths& seen) : seen_(seen) {}
+
+    ws::Status start(ModuleContext& context) override {
+        seen_ = context.paths();
+        return {};
+    }
+
+private:
+    ws::engine::ModulePaths& seen_;
+};
+
 ModuleInfo test_info(const std::string& name, Journal& journal,
                      std::vector<std::string> requires_modules,
                      std::vector<std::string> optional_modules = {}, bool fail = false) {
@@ -125,7 +139,7 @@ TEST_CASE("resolve orders dependencies first and keeps request order", "[engine]
     REQUIRE(f.catalog.add(test_info("render", f.journal, {"window"})));
     REQUIRE(f.catalog.add(test_info("world", f.journal, {})));
     REQUIRE(f.catalog.add(test_info("editor", f.journal, {"render", "world"})));
-    const ModuleHost host(f.catalog, *f.logger, *f.reporter);
+    const ModuleHost host(f.catalog, *f.logger, *f.reporter, {});
 
     const std::vector<std::string> requested{"world", "editor"};
     CHECK(host.resolve(requested) ==
@@ -138,7 +152,7 @@ TEST_CASE("resolve reports unknown modules and cycles", "[engine][modules]") {
     REQUIRE(f.catalog.add(test_info("b", f.journal, {"c"})));
     REQUIRE(f.catalog.add(test_info("c", f.journal, {"a"})));
     REQUIRE(f.catalog.add(test_info("d", f.journal, {"missing"})));
-    const ModuleHost host(f.catalog, *f.logger, *f.reporter);
+    const ModuleHost host(f.catalog, *f.logger, *f.reporter, {});
 
     auto cycle = host.resolve(std::vector<std::string>{"a"});
     REQUIRE_FALSE(cycle);
@@ -158,7 +172,7 @@ TEST_CASE("optional dependencies order only enabled modules", "[engine][modules]
     Fixture f;
     REQUIRE(f.catalog.add(test_info("profiler", f.journal, {})));
     REQUIRE(f.catalog.add(test_info("world", f.journal, {}, {"profiler"})));
-    const ModuleHost host(f.catalog, *f.logger, *f.reporter);
+    const ModuleHost host(f.catalog, *f.logger, *f.reporter, {});
 
     CHECK(host.resolve(std::vector<std::string>{"world"}) == std::vector<std::string>{"world"});
     CHECK(host.resolve(std::vector<std::string>{"world", "profiler"}) ==
@@ -170,7 +184,7 @@ TEST_CASE("modules start in order with their config and stop in reverse", "[engi
     REQUIRE(f.catalog.add(test_info("base", f.journal, {})));
     REQUIRE(f.catalog.add(test_info("top", f.journal, {"base"})));
     {
-        ModuleHost host(f.catalog, *f.logger, *f.reporter);
+        ModuleHost host(f.catalog, *f.logger, *f.reporter, {});
         REQUIRE(host.start(Fixture::config(R"(
 [engine]
 modules = ["top"]
@@ -192,7 +206,7 @@ TEST_CASE("a failing module unwinds the ones already started", "[engine][modules
     Fixture f;
     REQUIRE(f.catalog.add(test_info("base", f.journal, {})));
     REQUIRE(f.catalog.add(test_info("broken", f.journal, {"base"}, {}, true)));
-    ModuleHost host(f.catalog, *f.logger, *f.reporter);
+    ModuleHost host(f.catalog, *f.logger, *f.reporter, {});
 
     auto status = host.start(Fixture::config("engine.modules = [\"broken\"]\n"));
     REQUIRE_FALSE(status);
@@ -214,7 +228,7 @@ TEST_CASE("modules reach only the dependencies they declared", "[engine][modules
         .optional_modules = {"extra"},
         .create = [&f] { return std::make_unique<ConsumerModule>(f.journal); },
     }));
-    ModuleHost host(f.catalog, *f.logger, *f.reporter);
+    ModuleHost host(f.catalog, *f.logger, *f.reporter, {});
     REQUIRE(host.start(Fixture::config(R"(
 engine.modules = ["other", "consumer"]
 modules.base.value = 3
@@ -227,10 +241,27 @@ modules.base.value = 3
 TEST_CASE("settings for modules that are not enabled are warned about", "[engine][modules]") {
     Fixture f;
     REQUIRE(f.catalog.add(test_info("base", f.journal, {})));
-    ModuleHost host(f.catalog, *f.logger, *f.reporter);
+    ModuleHost host(f.catalog, *f.logger, *f.reporter, {});
     REQUIRE(host.start(Fixture::config("engine.modules = [\"base\"]\nmodules.ghost.value = 1\n")));
     const auto recent = f.logger->recent();
     CHECK(std::ranges::any_of(recent, [](const ws::log::Record& r) {
         return r.level == ws::log::Level::Warn && r.text.contains("[modules.ghost]");
     }));
+}
+
+TEST_CASE("modules see the run's paths", "[engine][modules]") {
+    Fixture f;
+    ws::engine::ModulePaths seen;
+    REQUIRE(f.catalog.add(
+        ModuleInfo{.name = "paths",
+                   .description = "test",
+                   .requires_modules = {},
+                   .optional_modules = {},
+                   .create = [&seen] { return std::make_unique<PathsModule>(seen); }}));
+    ModuleHost host(f.catalog, *f.logger, *f.reporter,
+                    {.config_dir = "/etc/game", .var = "/srv/game/var"});
+    REQUIRE(host.start(Fixture::config("[engine]\nmodules = [\"paths\"]\n")));
+    CHECK(seen.config_dir == "/etc/game");
+    CHECK(seen.var == "/srv/game/var");
+    host.stop();
 }

@@ -1,11 +1,17 @@
 #include <ws/core/report.hpp>
 
+#include <ws/core/file.hpp>
+#include <ws/testing/temp_dir.hpp>
+#include <ws/testing/unwrap.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <random>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -16,6 +22,8 @@ ws::log::Logger::Options sync_options() {
 }
 
 } // namespace
+
+using ws::testing::unwrap;
 
 TEST_CASE("sections render aligned entries and verbatim text", "[core][report]") {
     ws::report::Section section("planet");
@@ -73,4 +81,29 @@ TEST_CASE("the reporter writes a named file", "[core][report]") {
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE("reports write their attachments beside them", "[core][report]") {
+    const ws::testing::TempDir dir{"report_attachments"};
+    const ws::log::Logger logger(sync_options());
+    ws::report::Reporter reporter(logger);
+    const std::vector<std::byte> first{std::byte{1}, std::byte{2}};
+    const std::vector<std::byte> second{std::byte{3}};
+    const auto id = reporter.add_provider([&](ws::report::Report& report) {
+        report.attach("map.png", first);
+        report.attach("notes.bin", first);
+        report.attach("map.png", second);
+    });
+
+    const auto path = unwrap(reporter.write(dir.path(), "attach"));
+    reporter.remove_provider(id);
+    const auto stem = path.stem().string();
+    CHECK(unwrap(ws::read_file(dir.path() / (stem + "-map.png"))) == second);
+    CHECK(unwrap(ws::read_file(dir.path() / (stem + "-notes.bin"))) == first);
+    std::string text;
+    for (const std::byte b : unwrap(ws::read_file(path))) {
+        text += static_cast<char>(b);
+    }
+    CHECK(text.contains("== attachments =="));
+    CHECK(text.contains(stem + "-map.png"));
 }

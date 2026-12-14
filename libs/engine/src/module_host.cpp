@@ -61,8 +61,9 @@ struct Resolver {
 } // namespace
 
 ModuleHost::ModuleHost(const ModuleCatalog& catalog, log::Logger& logger,
-                       report::Reporter& reporter)
-    : catalog_(catalog), logger_(logger), reporter_(reporter), channel_(logger.channel("engine")),
+                       report::Reporter& reporter, ModulePaths paths)
+    : catalog_(catalog), logger_(logger), reporter_(reporter), paths_(std::move(paths)),
+      channel_(logger.channel("engine")),
       provider_(reporter.add_provider([this](report::Report& r) { fill_report(r); })) {}
 
 ModuleHost::~ModuleHost() {
@@ -151,7 +152,8 @@ Status ModuleHost::start(const Config& root) {
             stop();
             return std::unexpected(std::move(config.error()));
         }
-        ModuleContext context(*this, *info, std::move(*config), logger_.channel(name), reporter_);
+        ModuleContext context(*this, *info, std::move(*config), logger_.channel(name), reporter_,
+                              paths_);
         std::unique_ptr<Module> module = info->create();
         if (!module) {
             stop();

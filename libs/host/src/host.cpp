@@ -158,7 +158,7 @@ int run(const Options& options, log::Logger& logger, const engine::ModuleCatalog
 
     int exit_code = 0;
     {
-        engine::ModuleHost modules(catalog, logger, reporter);
+        engine::ModuleHost modules(catalog, logger, reporter, {.config_dir = base, .var = var});
         if (auto started = modules.start(*config); !started) {
             logger.submit(log::Level::Error, channel, std::source_location::current(),
                           started.error().describe());
