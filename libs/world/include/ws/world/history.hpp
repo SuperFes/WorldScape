@@ -33,8 +33,9 @@ struct ChunkHistory {
 [[nodiscard]] Result<ChunkHistory> chunk_history(terrain_store::TerrainStore& store,
                                                  spatial::CellKey key);
 
-// The chunk as the history makes it now: the stored copy while no newer operation reaches it,
-// otherwise sampled again and stored.
+// The chunk as the history makes it now: the stored copy while no operation recorded since it was
+// sampled reaches it, otherwise sampled again and stored, stamped with the latest sequence of the
+// history it was sampled from.
 [[nodiscard]] Result<terrain::Chunk> materialize(terrain_store::TerrainStore& store,
                                                  spatial::CellKey key);
 

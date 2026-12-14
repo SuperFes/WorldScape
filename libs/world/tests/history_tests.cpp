@@ -106,6 +106,13 @@ TEST_CASE("a current stored chunk is reused, a stale one resampled", "[world][hi
     CHECK(after.stamp.edit_sequence == dug);
     CHECK(after.samples != marked.samples);
     CHECK(after.samples != first.samples);
+
+    // A copy from another sampler is sampled again, though no operation is newer.
+    terrain::Chunk older = after;
+    older.stamp.generator = model::sampler_version + 1;
+    older.samples = marked.samples;
+    REQUIRE(s.put_chunk(older));
+    CHECK(unwrap(materialize(s, key)) == after);
 }
 
 TEST_CASE("the search widens for operations kept from farther away", "[world][history]") {

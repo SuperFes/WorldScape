@@ -2,6 +2,7 @@
 
 #include <ws/core/log.hpp>
 #include <ws/model/chunk.hpp>
+#include <ws/model/evaluate.hpp>
 #include <ws/model/operation_codec.hpp>
 #include <ws/spatial/units.hpp>
 
@@ -135,7 +136,7 @@ Result<ChunkHistory> chunk_history(terrain_store::TerrainStore& store, spatial::
         ChunkHistory history;
         for (std::size_t i = 0; i < kept.size(); ++i) {
             if (kept[i]) {
-                reach += model::reach(decoded->operations[i]);
+                reach += model::reach_within(decoded->operations[i], frame->samples);
                 history.operations.push_back(decoded->operations[i]);
                 history.newest = std::max(history.newest, decoded->sequences[i]);
             }
@@ -150,24 +151,43 @@ Result<ChunkHistory> chunk_history(terrain_store::TerrainStore& store, spatial::
 }
 
 Result<terrain::Chunk> materialize(terrain_store::TerrainStore& store, spatial::CellKey key) {
-    auto history = chunk_history(store, key);
-    if (!history) {
-        return std::unexpected{std::move(history.error())};
+    const auto frame = model::chunk_frame(store.layout(), key);
+    if (!frame) {
+        return std::unexpected{frame.error()};
     }
-    const terrain::ChunkStamp current{.generator = model::sampler_version,
-                                      .edit_sequence = history->newest};
     auto stored = store.get_chunk(key);
     if (!stored) {
         return std::unexpected{std::move(stored.error())};
     }
-    if (stored->has_value() && (*stored)->stamp == current) {
-        return std::move(**stored);
+    if (stored->has_value() && (*stored)->stamp.generator == model::sampler_version) {
+        // Of the operations recorded since, the newest one kept would have to act within
+        // saturation of the chunk, as nothing kept after it could carry it farther.
+        const spatial::WorldBox near = non_empty(to_world(
+            store.planet().frame, frame->samples.expanded(saturation_spacings * frame->spacing)));
+        auto newer = store.edits_overlapping(near, (*stored)->stamp.edit_sequence);
+        if (!newer) {
+            return std::unexpected{std::move(newer.error())};
+        }
+        if (newer->empty()) {
+            return std::move(**stored);
+        }
+    }
+    // Read first: an operation recorded while sampling is then newer than the stamp.
+    auto latest = store.latest_edit_sequence();
+    if (!latest) {
+        return std::unexpected{std::move(latest.error())};
+    }
+    auto history = chunk_history(store, key);
+    if (!history) {
+        return std::unexpected{std::move(history.error())};
     }
     auto samples = model::sample_chunk(store.layout(), key, history->operations);
     if (!samples) {
         return std::unexpected{std::move(samples.error())};
     }
-    terrain::Chunk chunk{.key = key, .stamp = current, .samples = std::move(*samples)};
+    terrain::Chunk chunk{.key = key,
+                         .stamp = {.generator = model::sampler_version, .edit_sequence = *latest},
+                         .samples = std::move(*samples)};
     if (auto put = store.put_chunk(chunk); !put) {
         return std::unexpected{std::move(put.error())};
     }
