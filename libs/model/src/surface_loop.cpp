@@ -25,17 +25,18 @@ constexpr double unit_tolerance = 1e-9;
 // Arcs shorter than this, or this close to half a turn, have no well-defined great circle.
 constexpr double degenerate_angle = 1e-12;
 
-// Turn from the arc arriving at `v` to the arc leaving it, positive to the left.
+// Turn from the arc arriving at `v` to the arc leaving it, positive to the left. Cross products of
+// directions are taken against their differences throughout, to keep precision for short arcs.
 double turn(const Vec3& u, const Vec3& v, const Vec3& w) noexcept {
-    const Vec3 in = dmath::cross(dmath::cross(u, v), v);
-    const Vec3 out = dmath::cross(dmath::cross(v, w), v);
+    const Vec3 in = dmath::cross(dmath::cross(u, v - u), v);
+    const Vec3 out = dmath::cross(dmath::cross(v, w - v), v);
     return dmath::atan2(dmath::dot(dmath::cross(in, out), v), dmath::dot(in, out));
 }
 
 // Whether arcs a-b and c-d, each under half a turn, share a point. Touching counts.
 bool arcs_meet(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d) noexcept {
-    const Vec3 n1 = dmath::cross(a, b);
-    const Vec3 n2 = dmath::cross(c, d);
+    const Vec3 n1 = dmath::cross(a, b - a);
+    const Vec3 n2 = dmath::cross(c, d - c);
     const double sc = dmath::dot(n1, c);
     const double sd = dmath::dot(n1, d);
     const double sa = dmath::dot(n2, a);
@@ -104,7 +105,7 @@ first_crossing(std::span<const SurfaceLoop::Vertex> v) {
 } // namespace
 
 double angle_between(const Vec3& a, const Vec3& b) noexcept {
-    return dmath::atan2(dmath::length(dmath::cross(a, b)), dmath::dot(a, b));
+    return dmath::atan2(dmath::length(dmath::cross(a, b - a)), dmath::dot(a, b));
 }
 
 Result<SurfaceLoop> SurfaceLoop::create(std::vector<Vertex> vertices) {
@@ -151,7 +152,7 @@ SurfaceLoop::SurfaceLoop(std::vector<Vertex> vertices) : vertices_(std::move(ver
     for (std::size_t i = 0; i < n; ++i) {
         const Vec3& a = vertices_[i].direction;
         const Vec3& b = vertices_[(i + 1) % n].direction;
-        normals_.push_back(dmath::normalized(dmath::cross(a, b)));
+        normals_.push_back(detail::arc_normal(a, b));
         max_width_ = std::max(max_width_, vertices_[i].width);
         directions.push_back(a);
         turning += turn(vertices_[(i + n - 1) % n].direction, a, b);
@@ -195,7 +196,9 @@ SurfaceLoop::Nearest SurfaceLoop::classify(const Vec3& q, std::size_t edge,
         const std::size_t before = (v + n - 1) % n;
         const bool left_of_in = dmath::dot(q, normals_[before]) > 0.0;
         const bool left_of_out = dmath::dot(q, normals_[v]) > 0.0;
-        const bool convex = dmath::dot(normals_[before], vertices_[(v + 1) % n].direction) > 0.0;
+        const Vec3& corner = vertices_[v].direction;
+        const bool convex =
+            dmath::dot(normals_[before], vertices_[(v + 1) % n].direction - corner) > 0.0;
         inside = convex ? (left_of_in && left_of_out) : (left_of_in || left_of_out);
     }
     return {.signed_angle = inside ? -at.angle : at.angle, .width = width};

@@ -188,3 +188,85 @@ TEST_CASE("surface loops that cross or fold back on themselves are refused", "[m
     comb.push_back(at(0.0, -0.05));
     CHECK(SurfaceLoop::create(comb));
 }
+
+namespace {
+
+// A triangle micrometres across on a planet a few kilometres in radius, traced from contours: its
+// arcs are a billionth of a radian long.
+SurfaceLoop speck() {
+    return unwrap(SurfaceLoop::create({
+        {.direction = {.x = -0x1.c6c1030f15559p-1,
+                       .y = 0x1.a1950ed5b306ap-2,
+                       .z = 0x1.b192bc71c654bp-3}},
+        {.direction = {.x = -0x1.c6c1030b74706p-1,
+                       .y = 0x1.a1950ed223176p-2,
+                       .z = 0x1.b192bcbc63e8dp-3}},
+        {.direction = {.x = -0x1.c6c1030aad649p-1,
+                       .y = 0x1.a1950ee3f78b9p-2,
+                       .z = 0x1.b192bc84bfc92p-3}},
+    }));
+}
+
+// A regular polygon `size` radians across about `centre`, counter-clockwise seen from outside.
+SurfaceLoop tiny_ring(const Vec3& centre, double size, int sides) {
+    const Vec3 c = ws::dmath::normalized(centre);
+    const Vec3 u = ws::dmath::normalized(ws::dmath::cross(c, Vec3{.x = 0.3, .y = 0.5, .z = 0.8}));
+    const Vec3 w = ws::dmath::cross(c, u);
+    std::vector<SurfaceLoop::Vertex> v;
+    for (int i = 0; i < sides; ++i) {
+        const double t = 2.0 * pi * i / sides;
+        v.push_back({.direction = ws::dmath::normalized(c + (u * (0.5 * size * std::cos(t))) +
+                                                        (w * (0.5 * size * std::sin(t))))});
+    }
+    return unwrap(SurfaceLoop::create(std::move(v)));
+}
+
+} // namespace
+
+TEST_CASE("loops however small are inside only where they are", "[model][surface_loop]") {
+    ws::dmath::Rng rng{11};
+    std::vector<SurfaceLoop> loops{speck()};
+    for (const double size : {1e-9, 1e-7, 1e-5, 1e-3}) {
+        for (const int sides : {3, 5, 12}) {
+            loops.push_back(
+                tiny_ring({.x = rng.normal(), .y = rng.normal(), .z = rng.normal()}, size, sides));
+        }
+    }
+    // Where the speck's sides were once misjudged, half a planet away.
+    CHECK(speck().nearest({.x = -0x1.0d2ca0da1530dp-1, .y = -0x1.b38880b4603e5p-1}).signed_angle >
+          0.0);
+    for (const SurfaceLoop& loop : loops) {
+        Vec3 sum;
+        for (const auto& v : loop.vertices()) {
+            sum = sum + v.direction;
+        }
+        REQUIRE(loop.nearest(ws::dmath::normalized(sum)).signed_angle <= 0.0);
+        for (int i = 0; i < 4000; ++i) {
+            const Vec3 q = ws::dmath::normalized(
+                Vec3{.x = rng.normal(), .y = rng.normal(), .z = rng.normal()});
+            REQUIRE(loop.nearest(q).signed_angle > 0.0);
+        }
+    }
+}
+
+TEST_CASE("sharp corners keep their sides far across the sphere", "[model][surface_loop]") {
+    // A sliver with corners of a few thousandths of a radian, and the chevron's reflex notch.
+    const SurfaceLoop sliver = unwrap(SurfaceLoop::create({
+        {.direction = at(0.3, 0.0)},
+        {.direction = at(0.31, 0.003)},
+        {.direction = at(0.6, 0.0)},
+    }));
+    ws::dmath::Rng rng{5};
+    for (const SurfaceLoop& loop : {sliver, chevron(), reversed(chevron())}) {
+        const Vec3 outside = -loop.cap_centre();
+        const bool outside_is_inside = loop.enclosed_area() >= 2.0 * pi;
+        for (int i = 0; i < 4000; ++i) {
+            const Vec3 q = at(rng.uniform(0.0, pi), rng.uniform(-pi, pi));
+            if (ws::dmath::length(ws::dmath::cross(q, outside)) < 1e-6) {
+                continue;
+            }
+            const bool inside = loop.nearest(q).signed_angle < 0.0;
+            REQUIRE(inside == (inside_by_crossings(loop, q, outside) != outside_is_inside));
+        }
+    }
+}

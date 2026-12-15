@@ -63,8 +63,8 @@ SurfacePath::SurfacePath(std::vector<Vertex> vertices) : vertices_(std::move(ver
         directions.push_back(vertices_[i].direction);
         max_width_ = std::max(max_width_, vertices_[i].width);
         if (i + 1 < vertices_.size()) {
-            normals_.push_back(dmath::normalized(
-                dmath::cross(vertices_[i].direction, vertices_[i + 1].direction)));
+            normals_.push_back(
+                detail::arc_normal(vertices_[i].direction, vertices_[i + 1].direction));
         }
     }
     const detail::Cap cap = detail::vertex_cap(directions);

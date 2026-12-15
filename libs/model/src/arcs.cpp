@@ -17,6 +17,10 @@ constexpr double unit_tolerance = 1e-9;
 
 } // namespace
 
+Vec3 arc_normal(const Vec3& a, const Vec3& b) {
+    return dmath::normalized(dmath::cross(a, b - a));
+}
+
 ArcPoint arc_point(const Vec3& a, const Vec3& b, const Vec3& normal, const Vec3& q) {
     const double height = dmath::dot(q, normal);
     const Vec3 flat = q - (normal * height);
