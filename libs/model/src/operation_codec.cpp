@@ -107,6 +107,14 @@ private:
 };
 
 // A vertex count, zero for no loop, then each vertex.
+void write_ramp(ByteWriter& w, std::span<const RampStop> ramp) {
+    w.write(static_cast<std::uint8_t>(ramp.size()));
+    for (const RampStop& stop : ramp) {
+        write_f64(w, stop.height);
+        write_f64(w, stop.scale);
+    }
+}
+
 void write_loop(ByteWriter& w, const SurfaceLoop* loop) {
     if (loop == nullptr) {
         w.write(std::uint32_t{0});
@@ -152,11 +160,7 @@ OperationKind write_body(ByteWriter& w, const Operation& op) {
                               write_f64(w, o.wavelength);
                               write_f64(w, o.gain);
                               write_f64(w, o.reference_radius);
-                              w.write(static_cast<std::uint8_t>(o.ramp.size()));
-                              for (const RampStop& stop : o.ramp) {
-                                  write_f64(w, stop.height);
-                                  write_f64(w, stop.scale);
-                              }
+                              write_ramp(w, o.ramp);
                               return OperationKind::Displace;
                           },
                           [&](const Paint& o) {
@@ -215,6 +219,17 @@ OperationKind write_body(ByteWriter& w, const Operation& op) {
                                   write_f64(w, s.floor);
                               }
                               return OperationKind::Hollow;
+                          },
+                          [&](const Erode& o) {
+                              w.write(static_cast<std::uint8_t>(o.octaves));
+                              w.write(o.seed);
+                              for (const double v :
+                                   {o.amplitude, o.wavelength, o.gain, o.full_slope,
+                                    o.valley_height, o.peak_height, o.reference_radius}) {
+                                  write_f64(w, v);
+                              }
+                              write_ramp(w, o.ramp);
+                              return OperationKind::Erode;
                           },
                       },
                       op);
@@ -359,6 +374,35 @@ Result<Valley> decode_valley(Reader& r) {
 }
 
 // The vertex count is checked against the bytes left before anything is allocated for them.
+Result<std::vector<RampStop>> read_ramp(Reader& r) {
+    const auto stops = r.read<std::uint8_t>();
+    if (stops > max_ramp_stops) {
+        return make_error(ErrorCode::Corrupt, "ramp has too many stops");
+    }
+    std::vector<RampStop> ramp(stops);
+    for (RampStop& stop : ramp) {
+        stop.height = r.f64();
+        stop.scale = r.f64();
+    }
+    return ramp;
+}
+
+Result<Erode> decode_erode(Reader& r) {
+    Erode o;
+    o.octaves = r.read<std::uint8_t>();
+    o.seed = r.read<std::uint64_t>();
+    for (double* v : {&o.amplitude, &o.wavelength, &o.gain, &o.full_slope, &o.valley_height,
+                      &o.peak_height, &o.reference_radius}) {
+        *v = r.f64();
+    }
+    auto ramp = read_ramp(r);
+    if (!ramp) {
+        return std::unexpected{std::move(ramp.error())};
+    }
+    o.ramp = std::move(*ramp);
+    return o;
+}
+
 Result<Hollow> decode_hollow(Reader& r) {
     constexpr std::size_t vertex_bytes = 6 * sizeof(std::uint64_t);
     Hollow o;
@@ -433,15 +477,11 @@ Result<Operation> decode(std::uint16_t kind, std::span<const std::byte> payload)
         d.wavelength = r.f64();
         d.gain = r.f64();
         d.reference_radius = r.f64();
-        const auto stops = r.read<std::uint8_t>();
-        if (stops > max_ramp_stops) {
-            return make_error(ErrorCode::Corrupt, "displacement ramp has too many stops");
+        auto ramp = read_ramp(r);
+        if (!ramp) {
+            return std::unexpected{std::move(ramp.error())};
         }
-        d.ramp.resize(stops);
-        for (RampStop& stop : d.ramp) {
-            stop.height = r.f64();
-            stop.scale = r.f64();
-        }
+        d.ramp = std::move(*ramp);
         op = std::move(d);
         break;
     }
@@ -480,6 +520,14 @@ Result<Operation> decode(std::uint16_t kind, std::span<const std::byte> payload)
             return std::unexpected{std::move(hollow.error())};
         }
         op = std::move(*hollow);
+        break;
+    }
+    case OperationKind::Erode: {
+        auto erode = decode_erode(r);
+        if (!erode) {
+            return std::unexpected{std::move(erode.error())};
+        }
+        op = std::move(*erode);
         break;
     }
     default:

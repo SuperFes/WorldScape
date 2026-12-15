@@ -227,7 +227,34 @@ struct Hollow {
                a.band == b.band;
     }
 };
-using Operation = std::variant<ShapeOp, Displace, Paint, Uplift, SurfacePaint, Valley, Hollow>;
+// Gullies worn down the slopes of the ground as it stands before this operation: branching into
+// one another, deepest on the steepest ground and none on flat ground, moving the surface by at
+// most `amplitude` metres. Octaves start at `wavelength` metres and halve; each shows only where
+// the model is sampled finely enough. The slope is read from the ground around each point,
+// smoothed over an eighth of the wavelength.
+struct Erode {
+    std::uint64_t seed = 0;
+    double amplitude = 1.0;
+    double wavelength = 1.0;
+    int octaves = 1;
+    // Amplitude ratio between successive octaves.
+    double gain = 0.5;
+    // Ground this steep, in rise per run, or steeper wears fully; gentler ground wears less.
+    double full_slope = 1.0;
+    // Heights above the reference radius where gullies give way to creases, as on valley floors,
+    // and to crests, as on peaks; between the two, to a blend of both.
+    double valley_height = 0.0;
+    double peak_height = 1.0;
+    // Gullies are laid out on a sphere of this radius about the planet's centre.
+    double reference_radius = 1.0;
+    // Scales the amplitude by the height of the ground under the point, as for Displace.
+    std::vector<RampStop> ramp{}; // NOLINT(readability-redundant-member-init)
+
+    friend bool operator==(const Erode&, const Erode&) = default;
+};
+
+using Operation =
+    std::variant<ShapeOp, Displace, Paint, Uplift, SurfacePaint, Valley, Hollow, Erode>;
 
 // Finite parameters within their meaningful ranges; solid-making operations carry a solid
 // material.
@@ -240,5 +267,8 @@ using Operation = std::variant<ShapeOp, Displace, Paint, Uplift, SurfacePaint, V
 
 // How far the operation can move the distance at any point, in either direction.
 [[nodiscard]] double reach(const Operation& op);
+
+// How far from a point the operation reads the field earlier operations made, to act there.
+[[nodiscard]] double lookaround(const Operation& op);
 
 } // namespace ws::model

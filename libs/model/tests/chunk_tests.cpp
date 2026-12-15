@@ -199,6 +199,45 @@ TEST_CASE("leaving out distant operations never changes a chunk", "[model][chunk
     CHECK(narrowed > 0);
 }
 
+TEST_CASE("erosion keeps the operations whose ground it reads around a chunk", "[model][chunk]") {
+    const auto l = layout();
+    const Operation planet = ShapeOp{
+        .shape = Sphere{.centre = {}, .radius = radius}, .combine = Combine::Add, .material = rock};
+    const Erode erode{.seed = 3,
+                      .amplitude = 1.0,
+                      .wavelength = 400.0,
+                      .octaves = 6,
+                      .gain = 0.5,
+                      .full_slope = 0.05,
+                      .valley_height = -10.0,
+                      .peak_height = 10.0,
+                      .reference_radius = radius};
+    const auto key = chunk_at(l, Vec3{.z = radius}, l.finest_depth());
+    const ChunkFrame frame = unwrap(chunk_frame(l, key));
+    // A mound 10 m high beside the chunk, its easing from 48 m past the chunk's side along x: too
+    // far to move the chunk's samples itself, near enough for the erosion to read its slope 50 m
+    // away.
+    const Vec3 centre{.x = frame.samples.max.x + 66.0, .z = radius};
+    const Uplift mound{.loop = test::ring(centre, 0.008, 24, 20.0),
+                       .height = 10.0,
+                       .reference_radius = radius,
+                       .band = 20.0};
+    const Box near = influence(mound);
+    const double gap = std::fmax(near.min.x - frame.samples.max.x, 0.0);
+    const double saturation = 128.0 * frame.spacing;
+    REQUIRE(gap > saturation + erode.amplitude);
+    REQUIRE(gap < lookaround(erode));
+
+    const std::vector<Operation> ops{planet, mound, erode};
+    CHECK(relevant_mask(ops, frame)[1]);
+    CHECK_FALSE(relevant_mask(std::vector<Operation>{planet, mound}, frame)[1]);
+    const auto worn = unwrap(sample_chunk(l, key, ops));
+    CHECK(same(worn, reference(l, key, ops)));
+    // Which matters: without the mound the chunk lies on level ground, and nothing wears it.
+    const std::vector<Operation> level{planet, erode};
+    CHECK_FALSE(same(worn, reference(l, key, level)));
+}
+
 TEST_CASE("uplifted and painted chunks hold the model's samples at every depth", "[model][chunk]") {
     const auto l = layout();
     std::vector<Operation> ops = world();

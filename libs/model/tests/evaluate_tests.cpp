@@ -87,6 +87,20 @@ Hollow pond(const test::HollowShape& shape = {}) {
                         shape);
 }
 
+// Gullies up to 4 m deep from 80 m across, worn fully on slopes over 0.2, reading the slope 10 m
+// around.
+Erode gullies() {
+    return Erode{.seed = 9,
+                 .amplitude = 4.0,
+                 .wavelength = 80.0,
+                 .octaves = 6,
+                 .gain = 0.5,
+                 .full_slope = 0.2,
+                 .valley_height = -20.0,
+                 .peak_height = 40.0,
+                 .reference_radius = radius};
+}
+
 // Sand 2 m deep along the gorge's course, fraying out up to 8 m either side.
 SurfacePaint sandbar() {
     SurfacePaint p = topsoil(nullptr);
@@ -551,9 +565,9 @@ TEST_CASE("hollows sink whatever ground lies beneath them", "[model][evaluate]")
     const std::vector<Operation> hilly_sunk{planet(), hills(), h};
     ws::dmath::Rng rng{23};
     for (int i = 0; i < 100; ++i) {
-        const Vec3 p = at_radius({.x = rng.uniform(-0.09, 0.09), .y = rng.uniform(-3.0, 3.0) / radius,
-                                  .z = 1.0},
-                                 radius + rng.uniform(-20.0, 20.0));
+        const Vec3 p = at_radius(
+            {.x = rng.uniform(-0.09, 0.09), .y = rng.uniform(-3.0, 3.0) / radius, .z = 1.0},
+            radius + rng.uniform(-20.0, 20.0));
         REQUIRE(evaluate(hilly_sunk, p, 0.0).distance - evaluate(hilly, p, 0.0).distance ==
                 Approx(3.0));
     }
@@ -563,6 +577,65 @@ TEST_CASE("hollows sink whatever ground lies beneath them", "[model][evaluate]")
     // Nor beyond the rounded tips of its course.
     const Vec3 past = at_radius({.x = 0.1 + (30.0 / radius), .z = 1.0}, radius);
     CHECK(evaluate(sunk, past, 0.0) == evaluate(flat, past, 0.0));
+}
+
+TEST_CASE("erosion wears gullies down slopes and leaves level ground alone", "[model][evaluate]") {
+    const std::vector<Operation> level{planet()};
+    const std::vector<Operation> worn_level{planet(), gullies()};
+    // Ground near the pole tilted 0.2 along x: a sphere set off its centre that way.
+    const Operation tilted = ShapeOp{.shape = Sphere{.centre = {.x = 200.0}, .radius = radius},
+                                     .combine = Combine::Add,
+                                     .material = rock};
+    const std::vector<Operation> slope{tilted};
+    const std::vector<Operation> worn_slope{tilted, gullies()};
+    // On the ground above a direction near the pole.
+    const auto on = [](const std::vector<Operation>& ops, Vec3 direction) {
+        const Vec3 up = ws::dmath::normalized(direction);
+        const Vec3 near = up * radius;
+        return near - (up * evaluate(ops, near, 0.0).distance);
+    };
+    ws::dmath::Rng rng{41};
+    double across = 0.0;
+    double down = 0.0;
+    double deepest = 0.0;
+    for (int i = 0; i < 300; ++i) {
+        const Vec3 d{.x = rng.uniform(-0.1, 0.1), .y = rng.uniform(-0.1, 0.1), .z = 1.0};
+        const Vec3 p = on(level, d) + Vec3{.z = rng.uniform(-5.0, 5.0)};
+        REQUIRE(std::fabs(evaluate(worn_level, p, 1.0).distance -
+                          evaluate(level, p, 1.0).distance) < 1e-9);
+        const Vec3 q = on(slope, d);
+        const auto wear = [&](const Vec3& at) {
+            return evaluate(slope, at, 4.0).distance - evaluate(worn_slope, at, 4.0).distance;
+        };
+        const double here = wear(q);
+        REQUIRE(std::fabs(here) <= gullies().amplitude);
+        deepest = std::max(deepest, std::fabs(here));
+        across += std::fabs(wear(q + Vec3{.y = 3.0}) - here);
+        down += std::fabs(wear(q + Vec3{.x = 3.0}) - here);
+    }
+    CHECK(deepest > 0.5 * gullies().amplitude);
+    CHECK(down < 0.7 * across);
+}
+
+TEST_CASE("erosion is checked and knows how far it looks around", "[model][operation]") {
+    CHECK(is_valid(gullies()));
+    CHECK(reach(gullies()) == 4.0);
+    CHECK(lookaround(gullies()) == 10.0);
+    CHECK(lookaround(hills()) == 0.0);
+    CHECK(lookaround(pond()) == 0.0);
+    CHECK(influence(gullies()).is_everywhere());
+    Erode flat_crest = gullies();
+    flat_crest.peak_height = flat_crest.valley_height;
+    CHECK_FALSE(is_valid(flat_crest));
+    Erode no_slope = gullies();
+    no_slope.full_slope = 0.0;
+    CHECK_FALSE(is_valid(no_slope));
+    Erode no_octaves = gullies();
+    no_octaves.octaves = 0;
+    CHECK_FALSE(is_valid(no_octaves));
+    Erode wild_ramp = gullies();
+    wild_ramp.ramp = {{.height = 0.0, .scale = 1.5}};
+    CHECK_FALSE(is_valid(wild_ramp));
 }
 
 TEST_CASE("a prepared region evaluates exactly like each point", "[model][evaluate]") {
@@ -581,7 +654,8 @@ TEST_CASE("a prepared region evaluates exactly like each point", "[model][evalua
         gorge({.width = 12.0, .floor = 0.0, .rise = 4.0, .bed_from = 1003.0, .bed_to = 996.0}),
         sandbar(),
         pond(),
-        pond({.width = 6.0, .floor = 0.0, .depth = 1.5, .band = 20.0})};
+        pond({.width = 6.0, .floor = 0.0, .depth = 1.5, .band = 20.0}),
+        gullies()};
     ws::dmath::Rng rng{19};
     for (int i = 0; i < 60; ++i) {
         const Vec3 c =
@@ -615,7 +689,8 @@ TEST_CASE("regions refined from a prepared region evaluate exactly like each poi
         gorge({.width = 12.0, .floor = 0.0, .rise = 4.0, .bed_from = 1003.0, .bed_to = 996.0}),
         sandbar(),
         pond(),
-        pond({.width = 6.0, .floor = 0.0, .depth = 1.5, .band = 20.0})};
+        pond({.width = 6.0, .floor = 0.0, .depth = 1.5, .band = 20.0}),
+        gullies()};
     ws::dmath::Rng rng{23};
     for (int i = 0; i < 40; ++i) {
         const Vec3 c =
@@ -679,7 +754,8 @@ TEST_CASE("sectors, columns among them, evaluate exactly like each point", "[mod
         gorge({.width = 12.0, .floor = 0.0, .rise = 4.0, .bed_from = 1003.0, .bed_to = 996.0}),
         sandbar(),
         pond(),
-        pond({.width = 6.0, .floor = 0.0, .depth = 1.5, .band = 20.0})};
+        pond({.width = 6.0, .floor = 0.0, .depth = 1.5, .band = 20.0}),
+        gullies()};
     ws::dmath::Rng rng{29};
     for (int i = 0; i < 40; ++i) {
         const Vec3 axis{.x = rng.uniform(-0.15, 0.15), .y = rng.uniform(-0.15, 0.15), .z = 1.0};
@@ -795,6 +871,7 @@ TEST_CASE("bounds contain every evaluation in the box", "[model][evaluate]") {
         sandbar(),
         pond(),
         pond({.width = 6.0, .floor = 0.0, .depth = 1.5, .band = 20.0}),
+        gullies(),
     };
     ws::dmath::Rng rng{33};
     int certain = 0;

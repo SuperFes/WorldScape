@@ -5,6 +5,7 @@
 #include <ws/core/assert.hpp>
 #include <ws/dmath/math.hpp>
 #include <ws/dmath/vec3.hpp>
+#include <ws/noise/erosion.hpp>
 #include <ws/noise/fractal.hpp>
 
 #include <algorithm>
@@ -147,6 +148,18 @@ Sector checked(const Sector& s) {
     WS_ASSERT(s.radii.lo <= s.radii.hi, "a sector's radii are ordered");
     return Sector{
         .axis = s.axis * (1.0 / out), .cone = std::min(s.cone, std::numbers::pi), .radii = s.radii};
+}
+
+// A sector holding every point within `distance` of one in s.
+Sector grown(const Sector& s, double distance) noexcept {
+    Sector g = s;
+    g.radii = Interval{.lo = std::max(0.0, s.radii.lo - distance), .hi = s.radii.hi + distance};
+    // Seen from the centre, a point that far away turns by asin(distance / r), which is under
+    // twice distance / r while that is under a half.
+    const double turn = 2.0 * distance / s.radii.lo;
+    g.cone =
+        s.radii.lo > 2.0 * distance ? std::min(std::numbers::pi, s.cone + turn) : std::numbers::pi;
+    return g;
 }
 
 Interval band_weights(const Uplift& o, const Interval& r) noexcept {
@@ -500,33 +513,50 @@ Evaluator::Evaluator(std::shared_ptr<const std::vector<Operation>> ops, const Bo
                      const Sector& sector)
     : ops_(std::move(ops)), box_(box), sector_(sector) {}
 
-void Evaluator::prepare_all() {
-    active_.reserve(ops_->size());
-    for (std::size_t i = 0; i < ops_->size(); ++i) {
+std::vector<Evaluator::Active> Evaluator::prepared(const Sector& region, std::size_t end) const {
+    std::vector<Active> out;
+    out.reserve(end);
+    for (std::size_t i = 0; i < end; ++i) {
         const auto index = static_cast<std::uint32_t>(i);
         const Operation& op = (*ops_)[i];
-        if (!reaches(op, sector_.radii)) {
+        if (!reaches(op, region.radii)) {
             continue;
         }
         if (const auto course = course_of(op)) {
-            auto edges = prepare_course(*course, sector_, std::nullopt);
+            auto edges = prepare_course(*course, region, std::nullopt);
             if (!edges.empty()) {
-                active_.push_back(
-                    {.op = index, .loop = {.settled = false, .edges = std::move(edges)}});
+                out.push_back({.op = index, .loop = {.settled = false, .edges = std::move(edges)}});
             }
             continue;
         }
         const auto view = loop_view(op);
         if (!view) {
-            active_.push_back({.op = index, .loop = {.settled = true, .edges = {}}});
+            out.push_back({.op = index, .loop = {.settled = true, .edges = {}}});
             continue;
         }
-        Preparation p = prepare(*view, sector_, std::nullopt);
+        Preparation p = prepare(*view, region, std::nullopt);
         if (p.kind != Prepared::Outside) {
-            active_.push_back(
+            out.push_back(
                 {.op = index,
                  .loop = {.settled = p.kind == Prepared::Inside, .edges = std::move(p.edges)}});
         }
+    }
+    return out;
+}
+
+void Evaluator::prepare_all() {
+    active_ = prepared(sector_, ops_->size());
+    std::size_t end = 0;
+    for (const Active& a : active_) {
+        const double distance = lookaround((*ops_)[a.op]);
+        if (distance > 0.0) {
+            lookaround_ += distance;
+            end = a.op;
+        }
+    }
+    if (lookaround_ > 0.0) {
+        around_ = grown(sector_, lookaround_);
+        around_active_ = prepared(around_, end);
     }
 }
 
@@ -539,36 +569,36 @@ Evaluator Evaluator::within(const Sector& part) const {
     return refined(box_of(s), s);
 }
 
-Evaluator Evaluator::refined(const Box& box, const Sector& sector) const {
-    Evaluator out{ops_, box, sector};
-    out.active_.reserve(active_.size());
+std::vector<Evaluator::Active> Evaluator::refine(std::span<const Active> active, const Sector& from,
+                                                 const Sector& to) const {
+    std::vector<Active> out;
+    out.reserve(active.size());
     // Over the same directions, only the radii have narrowed.
-    const bool same_directions = sector.axis == sector_.axis && sector.cone == sector_.cone;
-    for (const Active& a : active_) {
+    const bool same_directions = to.axis == from.axis && to.cone == from.cone;
+    for (const Active& a : active) {
         const Operation& op = (*ops_)[a.op];
-        if (!reaches(op, sector.radii)) {
+        if (!reaches(op, to.radii)) {
             continue;
         }
         if (same_directions) {
-            out.active_.push_back(a);
+            out.push_back(a);
             continue;
         }
         if (const auto course = course_of(op)) {
-            auto edges = prepare_course(*course, sector, std::span{a.loop.edges});
+            auto edges = prepare_course(*course, to, std::span{a.loop.edges});
             if (!edges.empty()) {
-                out.active_.push_back(
-                    {.op = a.op, .loop = {.settled = false, .edges = std::move(edges)}});
+                out.push_back({.op = a.op, .loop = {.settled = false, .edges = std::move(edges)}});
             }
             continue;
         }
         const auto view = loop_view(op);
         if (!view || a.loop.settled) {
-            out.active_.push_back(a);
+            out.push_back(a);
             continue;
         }
-        Preparation p = prepare(*view, sector, std::span{a.loop.edges});
+        Preparation p = prepare(*view, to, std::span{a.loop.edges});
         if (p.kind != Prepared::Outside) {
-            out.active_.push_back(
+            out.push_back(
                 {.op = a.op,
                  .loop = {.settled = p.kind == Prepared::Inside, .edges = std::move(p.edges)}});
         }
@@ -576,11 +606,33 @@ Evaluator Evaluator::refined(const Box& box, const Sector& sector) const {
     return out;
 }
 
+Evaluator Evaluator::refined(const Box& box, const Sector& sector) const {
+    Evaluator out{ops_, box, sector};
+    out.active_ = refine(active_, sector_, sector);
+    if (lookaround_ > 0.0) {
+        out.lookaround_ = lookaround_;
+        out.around_ = grown(sector, lookaround_);
+        out.around_active_ = refine(around_active_, around_, out.around_);
+    }
+    return out;
+}
+
 FieldSample Evaluator::operator()(const Vec3& p, double spacing) const {
+    return fold(active_, static_cast<std::uint32_t>(ops_->size()), p, spacing);
+}
+
+// Erosion reads the field earlier operations made, and an earlier erosion among them reads the
+// field made before it in turn: each call stops at an earlier operation, so it ends.
+// NOLINTBEGIN(misc-no-recursion)
+FieldSample Evaluator::fold(std::span<const Active> active, std::uint32_t end, const Vec3& p,
+                            double spacing) const {
     FieldSample s;
     const double r = dmath::length(p);
     WarpCache warps;
-    for (const Active& a : active_) {
+    for (const Active& a : active) {
+        if (a.op >= end) {
+            break;
+        }
         std::visit(Overloaded{
                        [&](const ShapeOp& o) {
                            const double d = distance(o.shape, p);
@@ -625,11 +677,53 @@ FieldSample Evaluator::operator()(const Vec3& p, double spacing) const {
                            }
                        },
                        [&](const Hollow& o) { s.distance += hollow_depth(o, a.loop.edges, p, r); },
+                       [&](const Erode& o) { s.distance -= erosion(o, a.op, p, spacing); },
                    },
                    (*ops_)[a.op]);
     }
     return s;
 }
+
+double Evaluator::erosion(const Erode& o, std::uint32_t op, const Vec3& p, double spacing) const {
+    const double r = dmath::length(p);
+    if (!(r > 0.0)) {
+        return 0.0;
+    }
+    // The height of the ground before this operation, as seen from points around this one and
+    // smoothed over the step between them. On ground made by raising heights it depends on the
+    // direction alone, so its slope is exact and a level sphere has none.
+    const double step = lookaround(o);
+    const auto ground = [&](const Vec3& q) {
+        return dmath::length(q) - fold(around_active_, op, q, step).distance - o.reference_radius;
+    };
+    const double height = ground(p);
+    const double scale = ramp_scale(o.ramp, height);
+    if (scale == 0.0) {
+        return 0.0;
+    }
+    const Vec3 rise = Vec3{.x = ground(p + Vec3{.x = step}) - height,
+                           .y = ground(p + Vec3{.y = step}) - height,
+                           .z = ground(p + Vec3{.z = step}) - height} *
+                      (1.0 / step);
+    const Vec3 up = p * (1.0 / r);
+    const Vec3 slope = rise - (up * dmath::dot(rise, up));
+    const double crest =
+        (2.0 *
+         std::clamp((height - o.valley_height) / (o.peak_height - o.valley_height), 0.0, 1.0)) -
+        1.0;
+    const noise::Fractal fractal{
+        .octaves = o.octaves, .frequency = 1.0 / o.wavelength, .lacunarity = 2.0, .gain = o.gain};
+    const double cutoff = spacing > 0.0 ? 0.5 / spacing : noise::no_cutoff;
+    const double e = noise::erosion(o.seed, fractal,
+                                    {.point = up * o.reference_radius,
+                                     .up = up,
+                                     .slope = slope,
+                                     .crest = crest,
+                                     .full_slope = o.full_slope},
+                                    cutoff);
+    return scale * o.amplitude * e / noise::amplitude_bound(fractal);
+}
+// NOLINTEND(misc-no-recursion)
 
 FieldBound Evaluator::bound(double spacing) const {
     const Box& box = box_;
@@ -663,6 +757,9 @@ FieldBound Evaluator::bound(double spacing) const {
                 [&](const Displace& o) {
                     const Interval h = height_range(o);
                     f = Interval{.lo = f.lo - h.hi, .hi = f.hi - h.lo};
+                },
+                [&](const Erode& o) {
+                    f = Interval{.lo = f.lo - o.amplitude, .hi = f.hi + o.amplitude};
                 },
                 [&](const Paint& o) {
                     const Interval r = distance_range(o.shape, box);
@@ -698,8 +795,8 @@ FieldBound Evaluator::bound(double spacing) const {
                 [&](const Hollow& o) {
                     double deepest = 0.0;
                     for (const std::uint32_t e : a.loop.edges) {
-                        deepest = std::max(
-                            {deepest, (*o.sections)[e].depth, (*o.sections)[e + 1].depth});
+                        deepest =
+                            std::max({deepest, (*o.sections)[e].depth, (*o.sections)[e + 1].depth});
                     }
                     f = Interval{.lo = f.lo, .hi = f.hi + deepest};
                 },

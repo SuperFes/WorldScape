@@ -86,6 +86,16 @@ std::vector<Operation> samples() {
                       .depth = 1.75,
                       .reference_radius = 12500.0,
                       .band = 700.0}),
+        Erode{.seed = 0x0f1e2d3c4b5a6978ULL,
+              .amplitude = 35.5,
+              .wavelength = 312.5,
+              .octaves = 9,
+              .gain = 0.45,
+              .full_slope = 0.35,
+              .valley_height = -12.25,
+              .peak_height = 980.0,
+              .reference_radius = 12500.0,
+              .ramp = {{.height = 0.0, .scale = 0.1}, {.height = 600.0, .scale = 1.0}}},
     };
 }
 
@@ -114,6 +124,7 @@ TEST_CASE("each operation type has its own kind", "[model][codec]") {
     CHECK(unwrap(encode(ops[9])).kind == OperationKind::SurfacePaint);
     CHECK(unwrap(encode(ops[10])).kind == OperationKind::Valley);
     CHECK(unwrap(encode(ops[11])).kind == OperationKind::Hollow);
+    CHECK(unwrap(encode(ops[12])).kind == OperationKind::Erode);
 }
 
 TEST_CASE("the payload layout is fixed", "[model][codec]") {
@@ -201,6 +212,28 @@ TEST_CASE("displacement decoding refuses ramps it cannot hold", "[model][codec]"
     }
     SECTION("cut short inside the ramp") {
         const std::vector<std::byte> cut(encoded.begin(), encoded.end() - 8);
+        CHECK(code_of(kind, cut) == ws::ErrorCode::Parse);
+    }
+}
+
+TEST_CASE("erosion decoding refuses what no erosion holds", "[model][codec]") {
+    const auto kind = static_cast<std::uint16_t>(OperationKind::Erode);
+    const auto encoded = unwrap(encode(samples()[12])).payload;
+    // Version, octaves, seed, then amplitude, wavelength, gain and full slope before the heights.
+    constexpr std::size_t valley_at = 1 + 1 + 8 + (4 * 8);
+    SECTION("valleys above peaks") {
+        auto payload = encoded;
+        const auto valley = payload.begin() + static_cast<std::ptrdiff_t>(valley_at);
+        std::swap_ranges(valley, valley + 8, valley + 8);
+        CHECK(code_of(kind, payload) == ws::ErrorCode::Corrupt);
+    }
+    SECTION("more ramp stops than any ramp holds") {
+        auto payload = encoded;
+        payload[encoded.size() - (std::size_t{2} * 16) - 1] = std::byte{max_ramp_stops + 1};
+        CHECK(code_of(kind, payload) == ws::ErrorCode::Corrupt);
+    }
+    SECTION("cut short") {
+        const std::vector<std::byte> cut(encoded.begin(), encoded.end() - 1);
         CHECK(code_of(kind, cut) == ws::ErrorCode::Parse);
     }
 }

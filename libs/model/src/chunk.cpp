@@ -54,17 +54,28 @@ Result<ChunkFrame> chunk_frame(const terrain::ChunkLayout& layout, spatial::Cell
     };
 }
 
+double lookaround_reach(const Operation& op) {
+    // Fields made by raising heights change faster than a true distance on steep ground, by the
+    // square root of one plus the slope squared: 4 holds slopes under 3.8, about 75 degrees.
+    constexpr double steepest_field = 4.0;
+    return (1.0 + steepest_field) * lookaround(op);
+}
+
 std::vector<bool> relevant_mask(std::span<const Operation> ops, const ChunkFrame& frame) {
     std::vector<bool> keep(ops.size(), false);
     double later_reach = 0.0;
+    double later_lookaround = 0.0;
     const double saturation = saturation_spacings * frame.spacing;
     // Only operations that are kept can move what this chunk sees: one acting farther away changes
-    // values there only where they stay beyond its distance, which already saturates.
+    // values there only where they stay beyond its distance, which already saturates. Operations
+    // reading the field around a point see that much farther out.
     for (std::size_t i = ops.size(); i-- > 0;) {
         const Operation& op = ops[i];
-        keep[i] = box_gap(influence(op), frame.samples) < saturation + later_reach;
+        keep[i] =
+            box_gap(influence(op), frame.samples) < saturation + later_reach + later_lookaround;
         if (keep[i]) {
             later_reach += reach_within(op, frame.samples);
+            later_lookaround += lookaround_reach(op);
         }
     }
     return keep;

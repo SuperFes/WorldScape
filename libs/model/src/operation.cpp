@@ -184,6 +184,13 @@ bool is_valid(const Operation& op) {
             },
             [](const Valley& o) { return valid_valley(o); },
             [](const Hollow& o) { return valid_hollow(o); },
+            [](const Erode& o) {
+                return non_negative(o.amplitude) && positive(o.wavelength) && o.octaves >= 1 &&
+                       o.octaves <= 32 && positive(o.gain) && o.gain <= 1.0 &&
+                       positive(o.full_slope) && std::isfinite(o.valley_height) &&
+                       std::isfinite(o.peak_height) && o.valley_height < o.peak_height &&
+                       positive(o.reference_radius) && valid_ramp(o.ramp);
+            },
         },
         op);
 }
@@ -198,6 +205,7 @@ Box influence(const Operation& op) {
                                                        : bounds(o.shape).expanded(1.25 * o.blend);
             },
             [](const Displace&) { return Box::everywhere(); },
+            [](const Erode&) { return Box::everywhere(); },
             [](const Paint& o) { return bounds(o.shape); },
             [](const Uplift& o) {
                 return shell_influence(o.loop.get(), o.reference_radius,
@@ -216,8 +224,8 @@ Box influence(const Operation& op) {
                 return shell_influence(*o.course, o.reference_radius, lowest_bed(o), o.top_radius);
             },
             [](const Hollow& o) {
-                return shell_influence(*o.course, o.reference_radius,
-                                       o.reference_radius - o.band, o.reference_radius + o.band);
+                return shell_influence(*o.course, o.reference_radius, o.reference_radius - o.band,
+                                       o.reference_radius + o.band);
             },
         },
         op);
@@ -234,8 +242,16 @@ double reach(const Operation& op) {
                           // Like any cut without a blend: it moves no surface outside its shape.
                           [](const Valley&) { return 0.0; },
                           [](const Hollow& o) { return deepest(o); },
+                          [](const Erode& o) { return o.amplitude; },
                       },
                       op);
+}
+
+double lookaround(const Operation& op) {
+    // Erosion reads the slope across an eighth of its largest gullies: fine enough to follow
+    // the valleys they run into, coarse enough to ignore the detail they cut across.
+    const auto* erode = std::get_if<Erode>(&op);
+    return erode != nullptr ? erode->wavelength / 8.0 : 0.0;
 }
 
 } // namespace ws::model

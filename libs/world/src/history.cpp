@@ -90,8 +90,8 @@ Result<std::uint64_t> record(terrain_store::TerrainStore& store, const model::Op
 }
 
 // Widens the search until the operations kept for the chunk cannot reach past it: anything
-// beyond would have to lie farther away than everything kept after it can move surfaces, which
-// is exactly what relevant_operations() leaves out.
+// beyond would have to lie farther away than everything kept after it can move surfaces or look
+// around, which is exactly what relevant_operations() leaves out.
 Result<ChunkHistory> chunk_history(terrain_store::TerrainStore& store, OperationCache& cache,
                                    spatial::CellKey key) {
     const auto frame = model::chunk_frame(store.layout(), key);
@@ -116,7 +116,8 @@ Result<ChunkHistory> chunk_history(terrain_store::TerrainStore& store, Operation
         ChunkHistory history;
         for (std::size_t i = 0; i < kept.size(); ++i) {
             if (kept[i]) {
-                reach += model::reach_within((*operations)[i], frame->samples);
+                reach += model::reach_within((*operations)[i], frame->samples) +
+                         model::lookaround_reach((*operations)[i]);
                 history.operations.push_back(std::move((*operations)[i]));
                 history.newest = std::max(history.newest, (*headers)[i].sequence);
             }

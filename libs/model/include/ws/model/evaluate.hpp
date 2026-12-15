@@ -4,6 +4,7 @@
 #include <ws/model/shape.hpp>
 #include <ws/terrain/sample.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -81,7 +82,17 @@ private:
     Evaluator(std::shared_ptr<const std::vector<Operation>> ops, const Box& box,
               const Sector& sector);
     void prepare_all();
+    // The operations before `end` that act within the region.
+    [[nodiscard]] std::vector<Active> prepared(const Sector& region, std::size_t end) const;
+    // Those of `active`, made ready over `from`, that act within `to`, a region inside it.
+    [[nodiscard]] std::vector<Active> refine(std::span<const Active> active, const Sector& from,
+                                             const Sector& to) const;
     [[nodiscard]] Evaluator refined(const Box& box, const Sector& sector) const;
+    // The field the active operations before `end` make at p.
+    [[nodiscard]] FieldSample fold(std::span<const Active> active, std::uint32_t end, const Vec3& p,
+                                   double spacing) const;
+    [[nodiscard]] double erosion(const Erode& o, std::uint32_t op, const Vec3& p,
+                                 double spacing) const;
 
     std::shared_ptr<const std::vector<Operation>> ops_;
     // The region both ways, each holding the other: the box for shapes, the sector for everything
@@ -89,6 +100,11 @@ private:
     Box box_;
     Sector sector_;
     std::vector<Active> active_;
+    // For operations that read the field around a point: everything before the last of them,
+    // made ready over the region grown by how far they all look around together.
+    double lookaround_ = 0.0;
+    Sector around_;
+    std::vector<Active> around_active_;
 };
 
 [[nodiscard]] FieldBound bound(std::span<const Operation> ops, const Box& box, double spacing);
