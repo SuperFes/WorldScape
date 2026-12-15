@@ -53,6 +53,14 @@ constexpr double fine_reliefs = 0.02;
 // reliefs and longest wavelength in the simulation's cells.
 constexpr double mountain_reliefs = 0.12;
 constexpr double mountain_wavelength_cells = 3.0;
+// Gullies worn into every slope below what the simulation resolves: their depth in reliefs, the
+// longest in the simulation's cells, and the slope on which they fully form.
+constexpr double gully_reliefs = 0.06;
+constexpr double gully_wavelength_cells = 2.0;
+constexpr double gully_full_slope = 0.5;
+// Gullies fade to the slope's mean level at the sea and to crests on peaks this many canonical
+// kilometres above it.
+constexpr double gully_peak_km = 4.0;
 // How far relief outlines wander, and the longest wavelength they wander over, in the
 // simulation's cells.
 constexpr double warp_cells = 0.2;
@@ -69,6 +77,15 @@ constexpr std::array detail_by_height{
     DetailStop{.km = -3.0, .scale = 0.6}, DetailStop{.km = -0.5, .scale = 0.1},
     DetailStop{.km = 0.0, .scale = 0.1},  DetailStop{.km = 0.5, .scale = 0.25},
     DetailStop{.km = 2.0, .scale = 0.7},  DetailStop{.km = 4.0, .scale = 1.0},
+};
+// Gullies deepen from nothing at the coast to their full depth as high above the sea as they are
+// deep, so they seldom cut land below the sea; the shelf stays smooth, and the deep sea floor,
+// where currents rather than rain wear it, wears less.
+constexpr std::array gullies_by_height{
+    DetailStop{.km = -1.5, .scale = 0.3},
+    DetailStop{.km = -1.0, .scale = 0.0},
+    DetailStop{.km = 0.0, .scale = 0.0},
+    DetailStop{.km = 0.5, .scale = 1.0},
 };
 // Crests show only on high ground, growing sharper towards the peaks.
 constexpr std::array mountains_by_height{
@@ -96,7 +113,9 @@ std::vector<DetailLayer> detail_layers(const GenerationSettings& settings) {
             {.amplitude_m = mountain_reliefs * settings.relief_m,
              .ramp = ramp_of(settings, mountains_by_height)},
             {.amplitude_m = fine_reliefs * settings.relief_m,
-             .ramp = ramp_of(settings, detail_by_height)}};
+             .ramp = ramp_of(settings, detail_by_height)},
+            {.amplitude_m = gully_reliefs * settings.relief_m,
+             .ramp = ramp_of(settings, gullies_by_height)}};
 }
 
 // Coats reach past the ground by this many of the coarsest sample spacings, so the samples of
@@ -349,7 +368,21 @@ Result<std::vector<model::Operation>> planet_operations(std::uint64_t seed,
     const double fine = 0.01 * r;
     details.emplace_back(layer("world.detail.fine", fine, fine_reliefs * settings.relief_m,
                                detail::octaves_to_leaf(fine, leaf_size_m)));
-    const double layers = (hills_reliefs + mountain_reliefs + fine_reliefs) * settings.relief_m;
+    const double gully_wavelength = gully_wavelength_cells * relief.cell_m;
+    const model::Erode gullies{.seed = dmath::derive(seed, "world.detail.gullies"),
+                               .amplitude = gully_reliefs * settings.relief_m,
+                               .wavelength = gully_wavelength,
+                               .octaves = detail::octaves_to_leaf(gully_wavelength, leaf_size_m),
+                               .gain = 0.5,
+                               .full_slope = gully_full_slope,
+                               .foot_height = settings.sea_level_m,
+                               .peak_height =
+                                   settings.sea_level_m +
+                                   (gully_peak_km * settings.relief_m / canonical_peak_km),
+                               .reference_radius = r,
+                               .ramp = ramp_of(settings, gullies_by_height)};
+    const double layers =
+        (hills_reliefs + mountain_reliefs + fine_reliefs + gully_reliefs) * settings.relief_m;
     const model::Interval ground_range{.lo = r + relief.lowest_m - layers,
                                        .hi = r + relief.highest_m + layers};
     const std::size_t sculpted = ops.size();
@@ -369,6 +402,8 @@ Result<std::vector<model::Operation>> planet_operations(std::uint64_t seed,
     }
     ops.insert(ops.end(), rivers->valleys.begin(), rivers->valleys.end());
     ops.insert(ops.end(), details.begin(), details.end());
+    // Gullies run down the slopes the valleys and detail leave, into the valleys.
+    ops.emplace_back(gullies);
     ops.insert(ops.end(), rivers->channels.begin(), rivers->channels.end());
     ops.insert(ops.end(), rivers->oxbows.begin(), rivers->oxbows.end());
     ops.insert(ops.end(), read->coats.paints.begin(), read->coats.paints.end());

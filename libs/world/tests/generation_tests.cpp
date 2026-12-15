@@ -124,16 +124,23 @@ TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to th
     CHECK(model::ramp_scale(crests.ramp, 1000.0) == 1.0);
     // The finest layer reaches down to the leaf size: 125 m halves eight times above 0.25 m.
     CHECK(std::get<model::Displace>(ops[i + 2]).octaves == 9);
+    // Gullies wear the slopes, only above the coast, and like the finest layer reach the leaf.
+    const auto& gullies = std::get<model::Erode>(ops[i + 3]);
+    CHECK(model::is_valid(ops[i + 3]));
+    CHECK(gullies.foot_height == 0.0);
+    CHECK(model::ramp_scale(gullies.ramp, 0.0) == 0.0);
+    CHECK(model::ramp_scale(gullies.ramp, 1000.0) == 1.0);
+    CHECK(gullies.octaves > 1);
     // One channel along each valley, narrower than its floor and cut below it.
     for (std::size_t k = 0; k < valleys; ++k) {
         const auto& valley = std::get<model::Valley>(ops[first_valley + k]);
-        const auto& channel = std::get<model::Valley>(ops[i + 3 + k]);
+        const auto& channel = std::get<model::Valley>(ops[i + 4 + k]);
         CHECK(model::is_valid(channel));
         CHECK(channel.sections->front().floor < valley.sections->front().floor);
         CHECK(channel.sections->front().bed_radius < valley.sections->front().bed_radius);
     }
     // Then what is left of the bends the rivers cut off.
-    std::size_t first_coat = i + 3 + valleys;
+    std::size_t first_coat = i + 4 + valleys;
     std::size_t oxbows = 0;
     while (first_coat < ops.size() && std::holds_alternative<model::Hollow>(ops[first_coat])) {
         CHECK(model::is_valid(ops[first_coat]));
@@ -171,7 +178,7 @@ TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to th
     CHECK(fingerprint(ops) !=
           fingerprint(unwrap(planet_operations(8, sized(12500.0, 1000.0), detail))));
     INFO("fingerprint " << fingerprint(ops));
-    CHECK(fingerprint(ops) == 0xe32e8bc8e0e192dbULL);
+    CHECK(fingerprint(ops) == 0x98b6f7ea16fe82d6ULL);
 
     auto bad = sized(12500.0, 1000.0);
     bad.tectonics.plates = 1;
