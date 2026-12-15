@@ -45,8 +45,7 @@ RiverPlanet planet() {
     return RiverPlanet{.radius_m = radius,
                        .sea_level_m = 0.0,
                        .metres_per_km = metres_per_km,
-                       .detail_amplitude_m = 10.0,
-                       .detail_ramp = {},
+                       .detail = {{.amplitude_m = 10.0, .ramp = {}}},
                        .bed_material = 7,
                        .bed_depth_m = 2.0,
                        .band_m = 2000.0,
@@ -78,6 +77,7 @@ TEST_CASE("rivers cut valleys falling to the sea, deepest through high ground", 
     const RiverValleys r = carve(i);
     REQUIRE(r.valleys.size() > 5);
     REQUIRE(r.beds.size() == r.valleys.size());
+    REQUIRE(r.channels.size() == r.valleys.size());
 
     double high_cut = 0.0;
     double low_cut = 0.0;
@@ -91,7 +91,7 @@ TEST_CASE("rivers cut valleys falling to the sea, deepest through high ground", 
         const auto vertices = v.course->vertices();
         const auto& sections = *v.sections;
         for (std::size_t j = 0; j < sections.size(); ++j) {
-            // Downhill all the way, and walls reaching the ground beside them.
+            // Downhill all the way, and walls reaching the sculpted ground beside them.
             if (j > 0) {
                 REQUIRE(sections[j].bed_radius <= sections[j - 1].bed_radius);
             }
@@ -109,6 +109,18 @@ TEST_CASE("rivers cut valleys falling to the sea, deepest through high ground", 
         }
         // Rivers end in the sea or on another river, below where they rise.
         REQUIRE(sections.back().bed_radius < sections.front().bed_radius);
+        // The channel follows the same bed, as wide as the river, its walls climbing past the
+        // 10 m detail could raise across it.
+        const model::Valley& channel = r.channels[k];
+        REQUIRE(model::is_valid(channel));
+        const auto& cut = *channel.sections;
+        REQUIRE(cut.size() == sections.size());
+        for (std::size_t j = 0; j < cut.size(); ++j) {
+            REQUIRE(cut[j].bed_radius == sections[j].bed_radius);
+            REQUIRE(cut[j].floor < sections[j].floor);
+            REQUIRE(cut[j].rise > 10.0);
+            REQUIRE(channel.course->vertices()[j].direction == vertices[j].direction);
+        }
     }
     REQUIRE(high > 0);
     REQUIRE(low > 0);
@@ -120,5 +132,6 @@ TEST_CASE("river valleys are deterministic", "[world][rivers][determinism]") {
     const RiverValleys a = carve(i);
     const RiverValleys b = carve(i);
     CHECK(a.valleys == b.valleys);
+    CHECK(a.channels == b.channels);
     CHECK(a.beds == b.beds);
 }

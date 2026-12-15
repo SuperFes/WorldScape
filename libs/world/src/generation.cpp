@@ -49,6 +49,10 @@ constexpr double reach_reliefs = 2.0;
 // Heights of the detail layers, in reliefs.
 constexpr double hills_reliefs = 0.06;
 constexpr double fine_reliefs = 0.02;
+// Ridged crests and gullies on mountains, below what the simulation resolves: their height in
+// reliefs and longest wavelength in the simulation's cells.
+constexpr double mountain_reliefs = 0.12;
+constexpr double mountain_wavelength_cells = 3.0;
 // How far relief outlines wander, and the longest wavelength they wander over, in the
 // simulation's cells.
 constexpr double warp_cells = 0.2;
@@ -66,16 +70,33 @@ constexpr std::array detail_by_height{
     DetailStop{.km = 0.0, .scale = 0.1},  DetailStop{.km = 0.5, .scale = 0.25},
     DetailStop{.km = 2.0, .scale = 0.7},  DetailStop{.km = 4.0, .scale = 1.0},
 };
+// Crests show only on high ground, growing sharper towards the peaks.
+constexpr std::array mountains_by_height{
+    DetailStop{.km = 0.5, .scale = 0.0},
+    DetailStop{.km = 1.5, .scale = 0.5},
+    DetailStop{.km = 3.0, .scale = 1.0},
+};
 
-std::vector<model::RampStop> detail_ramp(const GenerationSettings& settings) {
+std::vector<model::RampStop> ramp_of(const GenerationSettings& settings,
+                                     std::span<const DetailStop> stops) {
     const double metres_per_km = settings.relief_m / canonical_peak_km;
     std::vector<model::RampStop> ramp;
-    ramp.reserve(detail_by_height.size());
-    for (const DetailStop& stop : detail_by_height) {
+    ramp.reserve(stops.size());
+    for (const DetailStop& stop : stops) {
         ramp.push_back(
             {.height = settings.sea_level_m + (stop.km * metres_per_km), .scale = stop.scale});
     }
     return ramp;
+}
+
+// Every layer of detail added over the sculpted ground, as far as it can raise it.
+std::vector<DetailLayer> detail_layers(const GenerationSettings& settings) {
+    return {{.amplitude_m = hills_reliefs * settings.relief_m,
+             .ramp = ramp_of(settings, detail_by_height)},
+            {.amplitude_m = mountain_reliefs * settings.relief_m,
+             .ramp = ramp_of(settings, mountains_by_height)},
+            {.amplitude_m = fine_reliefs * settings.relief_m,
+             .ramp = ramp_of(settings, detail_by_height)}};
 }
 
 // Coats reach past the ground by this many of the coarsest sample spacings, so the samples of
@@ -194,8 +215,7 @@ Result<RiverValleys> carve_rivers(std::span<const model::Operation> relief, std:
         {.radius_m = settings.radius_m,
          .sea_level_m = settings.sea_level_m,
          .metres_per_km = settings.relief_m / canonical_peak_km,
-         .detail_amplitude_m = (hills_reliefs + fine_reliefs) * settings.relief_m,
-         .detail_ramp = detail_ramp(settings),
+         .detail = detail_layers(settings),
          .bed_material = riverbed,
          .bed_depth_m = settings.soil_depth_m,
          .band_m = coat_band(settings, detail, ground_range),
@@ -292,7 +312,7 @@ Result<std::vector<model::Operation>> planet_operations(std::uint64_t seed,
                                .octaves = octaves,
                                .gain = 0.5,
                                .reference_radius = r,
-                               .ramp = detail_ramp(settings)};
+                               .ramp = ramp_of(settings, detail_by_height)};
     };
     // The outlines wander by a fraction of the simulation's cell, below what it can place, in
     // fractal detail down to the leaves: coasts and slopes take natural shapes at every scale.
@@ -311,25 +331,39 @@ Result<std::vector<model::Operation>> planet_operations(std::uint64_t seed,
         u.warp = wander;
         ops.emplace_back(std::move(u));
     }
-    // Hills and fine detail the simulation is too coarse to show.
-    ops.emplace_back(layer("world.detail.hills", 0.05 * r, hills_reliefs * settings.relief_m, 4));
+    // Hills, mountain crests and fine detail the simulation is too coarse to show.
+    std::vector<model::Operation> details;
+    details.emplace_back(
+        layer("world.detail.hills", 0.05 * r, hills_reliefs * settings.relief_m, 4));
+    const double crests = mountain_wavelength_cells * relief.cell_m;
+    model::Displace mountains =
+        layer("world.detail.mountains", crests, mountain_reliefs * settings.relief_m,
+              detail::octaves_to_leaf(crests, leaf_size_m));
+    mountains.pattern = model::Pattern::Ridged;
+    mountains.ramp = ramp_of(settings, mountains_by_height);
+    details.emplace_back(std::move(mountains));
     const double fine = 0.01 * r;
-    ops.emplace_back(layer("world.detail.fine", fine, fine_reliefs * settings.relief_m,
-                           detail::octaves_to_leaf(fine, leaf_size_m)));
-    const double layers = (hills_reliefs + fine_reliefs) * settings.relief_m;
+    details.emplace_back(layer("world.detail.fine", fine, fine_reliefs * settings.relief_m,
+                               detail::octaves_to_leaf(fine, leaf_size_m)));
+    const double layers = (hills_reliefs + mountain_reliefs + fine_reliefs) * settings.relief_m;
     const model::Interval ground_range{.lo = r + relief.lowest_m - layers,
                                        .hi = r + relief.highest_m + layers};
+    const std::size_t sculpted = ops.size();
+    ops.insert(ops.end(), details.begin(), details.end());
     auto read = coat_by_biome(ops, seed, settings, detail, ground_range);
     if (!read) {
         return std::unexpected{std::move(read.error())};
     }
-    // Rivers follow the sculpted relief, before detail roughens it.
-    const auto sculpted = std::span<const model::Operation>{ops}.first(1 + relief.uplifts.size());
-    auto rivers = carve_rivers(sculpted, seed, settings, detail, ground_range, *read);
+    // Rivers follow the sculpted relief. Their valleys shape it before detail roughens it, and
+    // their channels keep their beds smooth through that detail.
+    ops.resize(sculpted);
+    auto rivers = carve_rivers(ops, seed, settings, detail, ground_range, *read);
     if (!rivers) {
         return std::unexpected{std::move(rivers.error())};
     }
     ops.insert(ops.end(), rivers->valleys.begin(), rivers->valleys.end());
+    ops.insert(ops.end(), details.begin(), details.end());
+    ops.insert(ops.end(), rivers->channels.begin(), rivers->channels.end());
     ops.insert(ops.end(), read->coats.paints.begin(), read->coats.paints.end());
     ops.insert(ops.end(), rivers->beds.begin(), rivers->beds.end());
     return ops;

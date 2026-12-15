@@ -54,6 +54,8 @@ struct Station {
     double floor = 0.0;
     double rise = 0.0;
     double width = 0.0;
+    // How high detail may raise the ground across the bed.
+    double detail = 0.0;
 };
 
 Station between(const Station& a, const Station& b, double t) {
@@ -63,7 +65,8 @@ Station between(const Station& a, const Station& b, double t) {
             .channel = mix(a.channel, b.channel),
             .floor = mix(a.floor, b.floor),
             .rise = mix(a.rise, b.rise),
-            .width = mix(a.width, b.width)};
+            .width = mix(a.width, b.width),
+            .detail = mix(a.detail, b.detail)};
 }
 
 // Chaikin's corner cutting, keeping the ends where they are.
@@ -142,14 +145,20 @@ RiverValleys river_valleys(const RiverGround& ground, const RiverSettings& setti
     const std::vector<hydrology::River> found =
         hydrology::rivers(grid, drainage, settings.min_discharge_m3s);
 
-    // Heights above the radius in world metres: the ground, and the most detail can raise it.
+    // Heights above the radius in world metres, and how high detail may raise ground there.
     const double sea = planet.sea_level_m;
     const auto world_height = [&](double km) { return sea + (km * planet.metres_per_km); };
     std::vector<double> top(n);
     for (CellId c = 0; c < n; ++c) {
-        const double h = world_height(ground.height_km[c]);
-        top[c] = h + (planet.detail_amplitude_m * model::ramp_scale(planet.detail_ramp, h));
+        top[c] = world_height(ground.height_km[c]);
     }
+    const auto detail_at = [&](double height) {
+        double raised = 0.0;
+        for (const DetailLayer& layer : planet.detail) {
+            raised += layer.amplitude_m * model::ramp_scale(layer.ramp, height);
+        }
+        return raised;
+    };
     // Relief and channel sizes scale with the relief: a planet whose mountains stand an eighth
     // as tall has channels an eighth as wide and deep.
     const double scale = planet.metres_per_km / 1000.0;
@@ -190,6 +199,7 @@ RiverValleys river_valleys(const RiverGround& ground, const RiverSettings& setti
             s.channel = 0.5 * channel_width * dmath::sqrt(q) * scale;
             s.floor = floodplain_channels * s.channel;
             const double bed_height = s.bed_radius - planet.radius_m;
+            s.detail = detail_at(bed_height);
             s.rise = 0.0;
             s.width = s.floor + s.channel;
             for (int round = 0; round < wall_rounds; ++round) {
@@ -201,23 +211,36 @@ RiverValleys river_valleys(const RiverGround& ground, const RiverSettings& setti
         course = smoothed(std::move(course));
 
         std::vector<model::SurfacePath::Vertex> valley_vertices;
+        std::vector<model::SurfacePath::Vertex> channel_vertices;
         std::vector<model::SurfacePath::Vertex> bed_vertices;
         std::vector<model::ValleySection> sections;
+        std::vector<model::ValleySection> channel_sections;
         valley_vertices.reserve(course.size());
+        channel_vertices.reserve(course.size());
         bed_vertices.reserve(course.size());
         sections.reserve(course.size());
+        channel_sections.reserve(course.size());
         double top_radius = 0.0;
+        double channel_top = 0.0;
         double widest_channel = 0.0;
         for (const Station& s : course) {
             valley_vertices.push_back({.direction = s.direction, .width = s.width});
             bed_vertices.push_back({.direction = s.direction, .width = 2.0 * s.channel});
             sections.push_back({.bed_radius = s.bed_radius, .floor = s.floor, .rise = s.rise});
+            // The channel's walls climb past whatever detail rises across the bed.
+            const double rise = s.detail + s.channel;
+            channel_vertices.push_back(
+                {.direction = s.direction, .width = s.channel + (2.0 * rise / steepest_wall)});
+            channel_sections.push_back(
+                {.bed_radius = s.bed_radius, .floor = s.channel, .rise = rise});
             top_radius = std::max(top_radius, s.bed_radius + s.rise);
+            channel_top = std::max(channel_top, s.bed_radius + rise);
             widest_channel = std::max(widest_channel, s.channel);
         }
         auto valley_course = model::SurfacePath::create(std::move(valley_vertices));
+        auto channel_course = model::SurfacePath::create(std::move(channel_vertices));
         auto bed_course = model::SurfacePath::create(std::move(bed_vertices));
-        if (!valley_course || !bed_course) {
+        if (!valley_course || !channel_course || !bed_course) {
             continue;
         }
         out.vertices += sections.size();
@@ -227,6 +250,12 @@ RiverValleys river_valleys(const RiverGround& ground, const RiverSettings& setti
                 std::make_shared<const std::vector<model::ValleySection>>(std::move(sections)),
             .reference_radius = planet.radius_m,
             .top_radius = top_radius + 1.0});
+        out.channels.push_back(model::Valley{
+            .course = std::make_shared<const model::SurfacePath>(std::move(*channel_course)),
+            .sections = std::make_shared<const std::vector<model::ValleySection>>(
+                std::move(channel_sections)),
+            .reference_radius = planet.radius_m,
+            .top_radius = channel_top + 1.0});
         const double wavelength = 8.0 * widest_channel;
         out.beds.push_back(model::SurfacePaint{
             .loop = nullptr,

@@ -32,15 +32,21 @@ struct RiverGround {
     std::span<const double> runoff_mm;
 };
 
+// A layer of detail added over the ground: raising it by up to `amplitude_m`, scaled by its ramp
+// at the ground's height above the radius.
+struct DetailLayer {
+    double amplitude_m = 0.0;
+    std::vector<model::RampStop> ramp;
+};
+
 // The planet the rivers are carved on.
 struct RiverPlanet {
     double radius_m = 0.0;
     double sea_level_m = 0.0;
     // Metres of height for each canonical km.
     double metres_per_km = 0.0;
-    // How far the detail added over the ground may raise it at a height above the radius.
-    double detail_amplitude_m = 0.0;
-    std::vector<model::RampStop> detail_ramp;
+    // The detail added over the valleys, which their channels cut through.
+    std::vector<DetailLayer> detail;
     // What the riverbeds are painted with, how deep, and within how far of the radius.
     terrain::MaterialId bed_material = terrain::material_none;
     double bed_depth_m = 1.0;
@@ -50,7 +56,11 @@ struct RiverPlanet {
 };
 
 struct RiverValleys {
+    // Cut into the sculpted ground, before detail is added over it.
     std::vector<model::Valley> valleys;
+    // One for each valley, cut after the detail: the river's own channel, keeping its bed smooth
+    // and unbroken wherever detail rises across it.
+    std::vector<model::Valley> channels;
     // One for each valley, painting the bed the river runs over.
     std::vector<model::SurfacePaint> beds;
     std::size_t vertices = 0;
@@ -61,7 +71,9 @@ struct RiverValleys {
 // from where the river meets the sea or a larger river; never above the ground less the depth of
 // its channel, so across plains it barely sinks in and through mountains it cuts deep. Its floor
 // is the width of its channel and floodplain, and its walls climb no steeper than loose ground
-// lies, up to the highest ground beside them however much detail raises it.
+// lies, up to the highest ground beside them; detail added afterwards roughens them like any
+// other ground. Its channel, as wide as the river, cuts through whatever that detail raises
+// across the bed, with walls as steep.
 [[nodiscard]] RiverValleys river_valleys(const RiverGround& ground, const RiverSettings& settings,
                                          const RiverPlanet& planet);
 

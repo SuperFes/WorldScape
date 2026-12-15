@@ -94,7 +94,8 @@ TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to th
     const double base = std::get<model::Sphere>(sphere.shape).radius;
     CHECK(base < 12500.0);
     CHECK(base > 12500.0 - 1000.0);
-    // Uplifts, then two layers of detail, then the coats.
+    // Uplifts, the valleys rivers cut, three layers of detail, the rivers' channels, then the
+    // coats.
     std::size_t i = 1;
     for (; std::holds_alternative<model::Uplift>(ops[i]); ++i) {
         const auto& uplift = std::get<model::Uplift>(ops[i]);
@@ -104,20 +105,34 @@ TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to th
         CHECK(model::is_valid(ops[i]));
     }
     CHECK(i > 1);
-    for (const std::size_t layer : {i, i + 1}) {
+    const std::size_t first_valley = i;
+    for (; std::holds_alternative<model::Valley>(ops[i]); ++i) {
+        CHECK(model::is_valid(ops[i]));
+        CHECK(std::get<model::Valley>(ops[i]).reference_radius == 12500.0);
+    }
+    const std::size_t valleys = i - first_valley;
+    CHECK(valleys > 0);
+    for (const std::size_t layer : {i, i + 1, i + 2}) {
         CHECK(std::get<model::Displace>(ops[layer]).anchor == model::Anchor::Surface);
         CHECK(model::is_valid(ops[layer]));
     }
+    // Hills roll; mountain crests are ridged, only on high ground.
+    CHECK(std::get<model::Displace>(ops[i]).pattern == model::Pattern::Rolling);
+    const auto& crests = std::get<model::Displace>(ops[i + 1]);
+    CHECK(crests.pattern == model::Pattern::Ridged);
+    CHECK(model::ramp_scale(crests.ramp, 0.0) == 0.0);
+    CHECK(model::ramp_scale(crests.ramp, 1000.0) == 1.0);
     // The finest layer reaches down to the leaf size: 125 m halves eight times above 0.25 m.
-    CHECK(std::get<model::Displace>(ops[i + 1]).octaves == 9);
-    // Then the valleys rivers cut.
-    std::size_t first_coat = i + 2;
-    for (; std::holds_alternative<model::Valley>(ops[first_coat]); ++first_coat) {
-        CHECK(model::is_valid(ops[first_coat]));
-        CHECK(std::get<model::Valley>(ops[first_coat]).reference_radius == 12500.0);
+    CHECK(std::get<model::Displace>(ops[i + 2]).octaves == 9);
+    // One channel along each valley, narrower than it.
+    for (std::size_t k = 0; k < valleys; ++k) {
+        const auto& valley = std::get<model::Valley>(ops[first_valley + k]);
+        const auto& channel = std::get<model::Valley>(ops[i + 3 + k]);
+        CHECK(model::is_valid(channel));
+        CHECK(channel.sections->front().floor < valley.sections->front().floor);
+        CHECK(channel.sections->front().bed_radius == valley.sections->front().bed_radius);
     }
-    const std::size_t valleys = first_coat - (i + 2);
-    CHECK(valleys > 0);
+    const std::size_t first_coat = i + 3 + valleys;
     REQUIRE(first_coat < ops.size());
     // The first coat covers everything; the rest each paint one region of a biome; then the
     // rivers' beds, one along each valley.
@@ -143,7 +158,7 @@ TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to th
     CHECK(fingerprint(ops) !=
           fingerprint(unwrap(planet_operations(8, sized(12500.0, 1000.0), detail))));
     INFO("fingerprint " << fingerprint(ops));
-    CHECK(fingerprint(ops) == 0x9e66f16dc7bef5c9ULL);
+    CHECK(fingerprint(ops) == 0x95b4a66903380878ULL);
 
     auto bad = sized(12500.0, 1000.0);
     bad.tectonics.plates = 1;
