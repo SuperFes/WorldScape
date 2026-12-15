@@ -51,7 +51,7 @@ Sector column(const Vec3& d, const Interval& radii) {
 // open throughout are passed over, each prepared for its own stretch alone.
 std::optional<double> march(const Evaluator& field, const Vec3& d, const Interval& radii,
                             double spacing) {
-    if (field(d * radii.hi, spacing).distance <= 0.0) {
+    if (field(d * radii.hi).distance <= 0.0) {
         return std::nullopt;
     }
     const auto radius = [&](std::int64_t k) {
@@ -80,7 +80,7 @@ std::optional<double> march(const Evaluator& field, const Vec3& d, const Interva
     while (!pending.empty()) {
         Stretch s = std::move(pending.back());
         pending.pop_back();
-        if (s.field.bound(spacing).distance.lo > 0.0) {
+        if (s.field.bound().distance.lo > 0.0) {
             continue;
         }
         if (s.first < s.last) {
@@ -89,7 +89,7 @@ std::optional<double> march(const Evaluator& field, const Vec3& d, const Interva
             pending.push_back(stretch(s.field, s.first, middle));
             continue;
         }
-        const auto solid = [&](double r) { return s.field(d * r, spacing).distance <= 0.0; };
+        const auto solid = [&](double r) { return s.field(d * r).distance <= 0.0; };
         double lo = radius(s.first);
         if (!solid(lo)) {
             continue;
@@ -128,8 +128,8 @@ std::vector<std::optional<double>> ground_radii(std::span<const Operation> ops,
         all[i] = static_cast<std::uint32_t>(i);
     }
     std::vector<Pending> pending;
-    pending.push_back(
-        {.field = Evaluator(ops, enclosing(directions, all, radii)), .which = std::move(all)});
+    pending.push_back({.field = Evaluator(ops, enclosing(directions, all, radii), spacing),
+                       .which = std::move(all)});
     while (!pending.empty()) {
         Pending node = std::move(pending.back());
         pending.pop_back();

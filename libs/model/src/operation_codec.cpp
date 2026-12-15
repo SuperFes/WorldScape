@@ -224,8 +224,8 @@ OperationKind write_body(ByteWriter& w, const Operation& op) {
                               w.write(static_cast<std::uint8_t>(o.octaves));
                               w.write(o.seed);
                               for (const double v :
-                                   {o.amplitude, o.wavelength, o.gain, o.full_slope,
-                                    o.valley_height, o.peak_height, o.reference_radius}) {
+                                   {o.amplitude, o.wavelength, o.gain, o.full_slope, o.foot_height,
+                                    o.peak_height, o.reference_radius}) {
                                   write_f64(w, v);
                               }
                               write_ramp(w, o.ramp);
@@ -391,7 +391,7 @@ Result<Erode> decode_erode(Reader& r) {
     Erode o;
     o.octaves = r.read<std::uint8_t>();
     o.seed = r.read<std::uint64_t>();
-    for (double* v : {&o.amplitude, &o.wavelength, &o.gain, &o.full_slope, &o.valley_height,
+    for (double* v : {&o.amplitude, &o.wavelength, &o.gain, &o.full_slope, &o.foot_height,
                       &o.peak_height, &o.reference_radius}) {
         *v = r.f64();
     }

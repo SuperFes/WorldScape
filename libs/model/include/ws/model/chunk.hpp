@@ -26,10 +26,10 @@ struct ChunkFrame {
 [[nodiscard]] Result<ChunkFrame> chunk_frame(const terrain::ChunkLayout& layout,
                                              spatial::CellKey key);
 
-// How far past the samples an operation reading the field around a point needs the operations
-// before it kept: its lookaround, plus how much farther from the surface the field may be at the
-// points it reads than at the sample, on ground as steep as any the model makes.
-[[nodiscard]] double lookaround_reach(const Operation& op);
+// How far past the samples an operation reading the field this far around a point needs the
+// operations before it kept: the lookaround, plus how much farther from the surface the field may
+// be at the points it reads than at the sample, on ground as steep as any the model makes.
+[[nodiscard]] double lookaround_reach(double lookaround);
 
 // The operations, in history order, that can change a sample of a chunk with this frame. Stored
 // distances saturate, so an operation can be left out when it acts farther away than saturation

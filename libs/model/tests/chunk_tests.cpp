@@ -209,14 +209,17 @@ TEST_CASE("erosion keeps the operations whose ground it reads around a chunk", "
                       .octaves = 6,
                       .gain = 0.5,
                       .full_slope = 0.05,
-                      .valley_height = -10.0,
+                      .foot_height = -10.0,
                       .peak_height = 10.0,
                       .reference_radius = radius};
-    const auto key = chunk_at(l, Vec3{.z = radius}, l.finest_depth());
+    // The erosion reads the ground on a lattice 50 m apart, at multiples of 50 m: this chunk's
+    // samples read the points from -50 m to 50 m along x.
+    const auto key = chunk_at(l, Vec3{.x = -20.0, .z = radius}, l.finest_depth());
     const ChunkFrame frame = unwrap(chunk_frame(l, key));
-    // A mound 10 m high beside the chunk, its easing from 48 m past the chunk's side along x: too
-    // far to move the chunk's samples itself, near enough for the erosion to read its slope 50 m
-    // away.
+    REQUIRE(frame.samples.min.x > -25.0);
+    REQUIRE(frame.samples.max.x < 25.0);
+    // A mound 10 m high beside the chunk, over the lattice point 50 m along x but too far to move
+    // the chunk's samples itself.
     const Vec3 centre{.x = frame.samples.max.x + 66.0, .z = radius};
     const Uplift mound{.loop = test::ring(centre, 0.008, 24, 20.0),
                        .height = 10.0,
@@ -226,7 +229,7 @@ TEST_CASE("erosion keeps the operations whose ground it reads around a chunk", "
     const double gap = std::fmax(near.min.x - frame.samples.max.x, 0.0);
     const double saturation = 128.0 * frame.spacing;
     REQUIRE(gap > saturation + erode.amplitude);
-    REQUIRE(gap < lookaround(erode));
+    REQUIRE(gap < lookaround(erode, frame.spacing));
 
     const std::vector<Operation> ops{planet, mound, erode};
     CHECK(relevant_mask(ops, frame)[1]);

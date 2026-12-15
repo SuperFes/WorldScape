@@ -3,17 +3,22 @@
 #include "overloaded.hpp"
 
 #include <ws/core/assert.hpp>
+#include <ws/dmath/hash.hpp>
 #include <ws/dmath/math.hpp>
 #include <ws/dmath/vec3.hpp>
 #include <ws/noise/erosion.hpp>
 #include <ws/noise/fractal.hpp>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <utility>
 
 namespace ws::model {
@@ -494,24 +499,48 @@ bool paints(const SurfacePaint& o, const Evaluator::LoopRegion& region, const Ve
 } // namespace
 
 FieldSample evaluate(std::span<const Operation> ops, const Vec3& p, double spacing) {
-    return Evaluator(ops, Box{.min = p, .max = p})(p, spacing);
+    return Evaluator(ops, Box{.min = p, .max = p}, spacing)(p);
 }
 
-Evaluator::Evaluator(std::span<const Operation> ops, const Box& region)
+// Heights of the ground before an erosion at the points of its lattice, kept for every sample
+// that reads them. A height depends on its point alone, so dropping them all once too many are
+// kept changes nothing but time.
+struct Evaluator::GroundLattice {
+    struct Key {
+        std::uint32_t op = 0;
+        double step = 0.0;
+        std::int64_t i = 0;
+        std::int64_t j = 0;
+        std::int64_t k = 0;
+        friend bool operator==(const Key&, const Key&) = default;
+    };
+    struct Hash {
+        std::size_t operator()(const Key& key) const noexcept {
+            return static_cast<std::size_t>(
+                dmath::hash(key.op, std::bit_cast<std::uint64_t>(key.step), key.i, key.j, key.k));
+        }
+    };
+    static constexpr std::size_t most_kept = std::size_t{1} << 18;
+
+    std::mutex mutex;
+    std::unordered_map<Key, double, Hash> heights;
+};
+
+Evaluator::Evaluator(std::span<const Operation> ops, const Box& region, double spacing)
     : Evaluator(std::make_shared<const std::vector<Operation>>(ops.begin(), ops.end()), region,
-                sector_of(region)) {
+                sector_of(region), spacing) {
     prepare_all();
 }
 
-Evaluator::Evaluator(std::span<const Operation> ops, const Sector& region)
+Evaluator::Evaluator(std::span<const Operation> ops, const Sector& region, double spacing)
     : Evaluator(std::make_shared<const std::vector<Operation>>(ops.begin(), ops.end()),
-                box_of(checked(region)), checked(region)) {
+                box_of(checked(region)), checked(region), spacing) {
     prepare_all();
 }
 
 Evaluator::Evaluator(std::shared_ptr<const std::vector<Operation>> ops, const Box& box,
-                     const Sector& sector)
-    : ops_(std::move(ops)), box_(box), sector_(sector) {}
+                     const Sector& sector, double spacing)
+    : ops_(std::move(ops)), box_(box), sector_(sector), spacing_(spacing) {}
 
 std::vector<Evaluator::Active> Evaluator::prepared(const Sector& region, std::size_t end) const {
     std::vector<Active> out;
@@ -546,17 +575,18 @@ std::vector<Evaluator::Active> Evaluator::prepared(const Sector& region, std::si
 
 void Evaluator::prepare_all() {
     active_ = prepared(sector_, ops_->size());
+    const std::vector<double> reads = lookarounds(*ops_, spacing_);
     std::size_t end = 0;
     for (const Active& a : active_) {
-        const double distance = lookaround((*ops_)[a.op]);
-        if (distance > 0.0) {
-            lookaround_ += distance;
+        if (reads[a.op] > 0.0) {
+            lookaround_ += reads[a.op];
             end = a.op;
         }
     }
     if (lookaround_ > 0.0) {
         around_ = grown(sector_, lookaround_);
         around_active_ = prepared(around_, end);
+        lattice_ = std::make_shared<GroundLattice>();
     }
 }
 
@@ -607,18 +637,19 @@ std::vector<Evaluator::Active> Evaluator::refine(std::span<const Active> active,
 }
 
 Evaluator Evaluator::refined(const Box& box, const Sector& sector) const {
-    Evaluator out{ops_, box, sector};
+    Evaluator out{ops_, box, sector, spacing_};
     out.active_ = refine(active_, sector_, sector);
     if (lookaround_ > 0.0) {
         out.lookaround_ = lookaround_;
         out.around_ = grown(sector, lookaround_);
         out.around_active_ = refine(around_active_, around_, out.around_);
+        out.lattice_ = lattice_;
     }
     return out;
 }
 
-FieldSample Evaluator::operator()(const Vec3& p, double spacing) const {
-    return fold(active_, static_cast<std::uint32_t>(ops_->size()), p, spacing);
+FieldSample Evaluator::operator()(const Vec3& p) const {
+    return fold(active_, static_cast<std::uint32_t>(ops_->size()), p, spacing_);
 }
 
 // Erosion reads the field earlier operations made, and an earlier erosion among them reads the
@@ -684,33 +715,106 @@ FieldSample Evaluator::fold(std::span<const Active> active, std::uint32_t end, c
     return s;
 }
 
+double Evaluator::ground_height(const Erode& o, std::uint32_t op, const Vec3& q,
+                                double step) const {
+    return dmath::length(q) - fold(around_active_, op, q, step).distance - o.reference_radius;
+}
+
 double Evaluator::erosion(const Erode& o, std::uint32_t op, const Vec3& p, double spacing) const {
     const double r = dmath::length(p);
-    if (!(r > 0.0)) {
+    const double step = erosion_step(o, spacing);
+    if (!(r > 0.0) || step == 0.0) {
         return 0.0;
     }
-    // The height of the ground before this operation, as seen from points around this one and
-    // smoothed over the step between them. On ground made by raising heights it depends on the
-    // direction alone, so its slope is exact and a level sphere has none.
-    const double step = lookaround(o);
-    const auto ground = [&](const Vec3& q) {
-        return dmath::length(q) - fold(around_active_, op, q, step).distance - o.reference_radius;
+    // The ground before this operation, read on a lattice and smoothed between its points by a
+    // quadratic B-spline, whose slope is continuous. On ground made by raising heights the height
+    // depends on the direction alone, so a level sphere has no slope.
+    const Vec3 u = p * (1.0 / step);
+    const auto on_lattice = [](double v) { return std::abs(v) < 0x1p52; };
+    if (!on_lattice(u.x) || !on_lattice(u.y) || !on_lattice(u.z)) {
+        return 0.0;
+    }
+    const std::array<std::int64_t, 3> centre{static_cast<std::int64_t>(std::floor(u.x + 0.5)),
+                                             static_cast<std::int64_t>(std::floor(u.y + 0.5)),
+                                             static_cast<std::int64_t>(std::floor(u.z + 0.5))};
+    const auto key = [&](std::size_t n) {
+        return GroundLattice::Key{.op = op,
+                                  .step = step,
+                                  .i = centre[0] + static_cast<std::int64_t>(n / 9) - 1,
+                                  .j = centre[1] + static_cast<std::int64_t>((n / 3) % 3) - 1,
+                                  .k = centre[2] + static_cast<std::int64_t>(n % 3) - 1};
     };
-    const double height = ground(p);
+    std::array<double, 27> heights{};
+    std::array<bool, 27> missing{};
+    bool any_missing = false;
+    {
+        const std::scoped_lock lock{lattice_->mutex};
+        for (std::size_t n = 0; n < heights.size(); ++n) {
+            const auto found = lattice_->heights.find(key(n));
+            if (found != lattice_->heights.end()) {
+                heights[n] = found->second;
+            } else {
+                missing[n] = true;
+                any_missing = true;
+            }
+        }
+    }
+    // Reading a height may run an earlier erosion, which locks the lattice in turn.
+    if (any_missing) {
+        for (std::size_t n = 0; n < heights.size(); ++n) {
+            if (missing[n]) {
+                const GroundLattice::Key k = key(n);
+                heights[n] = ground_height(o, op,
+                                           Vec3{.x = static_cast<double>(k.i) * step,
+                                                .y = static_cast<double>(k.j) * step,
+                                                .z = static_cast<double>(k.k) * step},
+                                           step);
+            }
+        }
+        const std::scoped_lock lock{lattice_->mutex};
+        if (lattice_->heights.size() + heights.size() > GroundLattice::most_kept) {
+            lattice_->heights.clear();
+        }
+        for (std::size_t n = 0; n < heights.size(); ++n) {
+            if (missing[n]) {
+                lattice_->heights.try_emplace(key(n), heights[n]);
+            }
+        }
+    }
+    struct Spline {
+        std::array<double, 3> value;
+        std::array<double, 3> slope;
+    };
+    const auto spline = [](double t) {
+        const double before = 0.5 - t;
+        const double after = 0.5 + t;
+        return Spline{.value = {0.5 * before * before, 0.75 - (t * t), 0.5 * after * after},
+                      .slope = {-before, -2.0 * t, after}};
+    };
+    const Spline sx = spline(u.x - static_cast<double>(centre[0]));
+    const Spline sy = spline(u.y - static_cast<double>(centre[1]));
+    const Spline sz = spline(u.z - static_cast<double>(centre[2]));
+    double height = 0.0;
+    Vec3 rise{};
+    for (std::size_t n = 0; n < heights.size(); ++n) {
+        const std::size_t a = n / 9;
+        const std::size_t b = (n / 3) % 3;
+        const std::size_t c = n % 3;
+        const double h = heights[n];
+        height += sx.value[a] * sy.value[b] * sz.value[c] * h;
+        rise.x += sx.slope[a] * sy.value[b] * sz.value[c] * h;
+        rise.y += sx.value[a] * sy.slope[b] * sz.value[c] * h;
+        rise.z += sx.value[a] * sy.value[b] * sz.slope[c] * h;
+    }
+    rise = rise * (1.0 / step);
     const double scale = ramp_scale(o.ramp, height);
     if (scale == 0.0) {
         return 0.0;
     }
-    const Vec3 rise = Vec3{.x = ground(p + Vec3{.x = step}) - height,
-                           .y = ground(p + Vec3{.y = step}) - height,
-                           .z = ground(p + Vec3{.z = step}) - height} *
-                      (1.0 / step);
     const Vec3 up = p * (1.0 / r);
     const Vec3 slope = rise - (up * dmath::dot(rise, up));
     const double crest =
-        (2.0 *
-         std::clamp((height - o.valley_height) / (o.peak_height - o.valley_height), 0.0, 1.0)) -
-        1.0;
+        std::clamp((height - o.foot_height) / (o.peak_height - o.foot_height), 0.0, 1.0);
     const noise::Fractal fractal{
         .octaves = o.octaves, .frequency = 1.0 / o.wavelength, .lacunarity = 2.0, .gain = o.gain};
     const double cutoff = spacing > 0.0 ? 0.5 / spacing : noise::no_cutoff;
@@ -725,7 +829,8 @@ double Evaluator::erosion(const Erode& o, std::uint32_t op, const Vec3& p, doubl
 }
 // NOLINTEND(misc-no-recursion)
 
-FieldBound Evaluator::bound(double spacing) const {
+FieldBound Evaluator::bound() const {
+    const double spacing = spacing_;
     const Box& box = box_;
     const Interval& radii = sector_.radii;
     FieldBound b{.distance = {.lo = far_away, .hi = far_away}, .material = terrain::material_none};
@@ -807,7 +912,7 @@ FieldBound Evaluator::bound(double spacing) const {
 }
 
 FieldBound bound(std::span<const Operation> ops, const Box& box, double spacing) {
-    return Evaluator(ops, box).bound(spacing);
+    return Evaluator(ops, box, spacing).bound();
 }
 
 double reach_within(const Operation& op, const Box& box) {

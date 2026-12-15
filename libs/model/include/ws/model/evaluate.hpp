@@ -44,14 +44,15 @@ struct Sector {
     Interval radii;
 };
 
-// Operations made ready to evaluate many points inside one region, such as a chunk's samples: what
-// each operation needs from the region is worked out once, and operations that cannot change
-// anything there are left out. Gives exactly what evaluate() gives at every point in the region.
+// Operations made ready to evaluate many points inside one region, sampled `spacing` metres apart,
+// such as a chunk's samples: what each operation needs from the region is worked out once, and
+// operations that cannot change anything there are left out. Gives exactly what evaluate() gives
+// at that spacing at every point in the region.
 class Evaluator {
 public:
-    Evaluator(std::span<const Operation> ops, const Box& region);
+    Evaluator(std::span<const Operation> ops, const Box& region, double spacing);
     // The sector's axis must be nonzero, its cone at least zero, its radii ordered from zero up.
-    Evaluator(std::span<const Operation> ops, const Sector& region);
+    Evaluator(std::span<const Operation> ops, const Sector& region, double spacing);
 
     // The same operations made ready for a region inside this one's, reconsidering only what this
     // region left open: far cheaper than starting from the operations again. A sector over the same
@@ -59,10 +60,10 @@ public:
     [[nodiscard]] Evaluator within(const Box& part) const;
     [[nodiscard]] Evaluator within(const Sector& part) const;
 
-    [[nodiscard]] FieldSample operator()(const Vec3& p, double spacing) const;
+    [[nodiscard]] FieldSample operator()(const Vec3& p) const;
 
-    // What operator() can give anywhere in the region at this spacing.
-    [[nodiscard]] FieldBound bound(double spacing) const;
+    // What operator() can give anywhere in the region.
+    [[nodiscard]] FieldBound bound() const;
 
     // What an operation acting across a loop needs from the region: either the loop's easing or
     // fraying reaches none of it, so the whole region is inside the loop (regions wholly outside
@@ -80,7 +81,7 @@ private:
     };
 
     Evaluator(std::shared_ptr<const std::vector<Operation>> ops, const Box& box,
-              const Sector& sector);
+              const Sector& sector, double spacing);
     void prepare_all();
     // The operations before `end` that act within the region.
     [[nodiscard]] std::vector<Active> prepared(const Sector& region, std::size_t end) const;
@@ -93,18 +94,24 @@ private:
                                    double spacing) const;
     [[nodiscard]] double erosion(const Erode& o, std::uint32_t op, const Vec3& p,
                                  double spacing) const;
+    struct GroundLattice;
+    [[nodiscard]] double ground_height(const Erode& o, std::uint32_t op, const Vec3& q,
+                                       double step) const;
 
     std::shared_ptr<const std::vector<Operation>> ops_;
     // The region both ways, each holding the other: the box for shapes, the sector for everything
     // laid over the sphere.
     Box box_;
     Sector sector_;
+    double spacing_ = 0.0;
     std::vector<Active> active_;
     // For operations that read the field around a point: everything before the last of them,
     // made ready over the region grown by how far they all look around together.
     double lookaround_ = 0.0;
     Sector around_;
     std::vector<Active> around_active_;
+    // Shared with the evaluators refined from this one.
+    std::shared_ptr<GroundLattice> lattice_;
 };
 
 [[nodiscard]] FieldBound bound(std::span<const Operation> ops, const Box& box, double spacing);

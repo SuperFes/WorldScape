@@ -96,7 +96,7 @@ Erode gullies() {
                  .octaves = 6,
                  .gain = 0.5,
                  .full_slope = 0.2,
-                 .valley_height = -20.0,
+                 .foot_height = -20.0,
                  .peak_height = 40.0,
                  .reference_radius = radius};
 }
@@ -617,15 +617,63 @@ TEST_CASE("erosion wears gullies down slopes and leaves level ground alone", "[m
     CHECK(down < 0.7 * across);
 }
 
+TEST_CASE("erosion is continuous where it moves between the points of its lattice",
+          "[model][evaluate]") {
+    // Hills, whose slope changes across the lattice 10 m apart; its cells change halfway between
+    // the points.
+    const std::vector<Operation> worn{planet(), hills(), gullies()};
+    const Evaluator evaluator{worn,
+                              Box{.min = {.x = -60.0, .y = -60.0, .z = radius - 60.0},
+                                  .max = {.x = 60.0, .y = 60.0, .z = radius + 60.0}},
+                              1.0};
+    constexpr double nudge = 1e-4;
+    double largest = 0.0;
+    for (int n = -4; n < 4; ++n) {
+        const double between = (10.0 * n) + 5.0;
+        // Crossing from one cell to the next along each axis, near the ground.
+        const std::array<std::pair<Vec3, Vec3>, 3> crossings{{
+            {{.x = between, .y = -7.0, .z = radius}, {.x = 1.0}},
+            {{.x = 3.0, .y = between, .z = radius}, {.y = 1.0}},
+            {{.x = 3.0, .y = -7.0, .z = radius + between}, {.z = 1.0}},
+        }};
+        for (const auto& [at, along] : crossings) {
+            const double before = evaluator(at - (along * nudge)).distance;
+            const double after = evaluator(at + (along * nudge)).distance;
+            largest = std::max(largest, std::fabs(after - before));
+        }
+    }
+    CHECK(largest < 20.0 * nudge);
+}
+
 TEST_CASE("erosion is checked and knows how far it looks around", "[model][operation]") {
     CHECK(is_valid(gullies()));
     CHECK(reach(gullies()) == 4.0);
-    CHECK(lookaround(gullies()) == 10.0);
-    CHECK(lookaround(hills()) == 0.0);
-    CHECK(lookaround(pond()) == 0.0);
+    // Read on a lattice an eighth of the wavelength apart, doubled to no finer than the samples,
+    // until the samples are too far apart for any gully to show.
+    CHECK(erosion_step(gullies(), 0.0) == 10.0);
+    CHECK(erosion_step(gullies(), 10.0) == 10.0);
+    CHECK(erosion_step(gullies(), 10.5) == 20.0);
+    CHECK(erosion_step(gullies(), 39.0) == 40.0);
+    CHECK(erosion_step(gullies(), 40.0) == 0.0);
+    const double corner = 1.5 * std::numbers::sqrt3;
+    CHECK(lookaround(gullies(), 1.0) == corner * 10.0);
+    CHECK(lookaround(gullies(), 40.0) == 0.0);
+    CHECK(lookaround(hills(), 1.0) == 0.0);
+    // An erosion samples the ground before it on its lattice, so an earlier erosion there reads
+    // as far as it does at that spacing; but none sampled finer than half its wavelength.
+    Erode broad = gullies();
+    broad.wavelength = 400.0;
+    const std::vector<Operation> twice{planet(), gullies(), hills(), broad};
+    const std::vector<double> fine = lookarounds(twice, 1.0);
+    CHECK(fine == std::vector<double>{0.0, corner * 40.0, 0.0, corner * 50.0});
+    const std::vector<double> coarse = lookarounds(twice, 45.0);
+    CHECK(coarse == std::vector<double>{0.0, 0.0, 0.0, corner * 50.0});
+    const std::vector<Operation> alone{planet(), gullies()};
+    CHECK(lookarounds(alone, 15.0) == std::vector<double>{0.0, corner * 20.0});
+    CHECK(lookaround(pond(), 1.0) == 0.0);
     CHECK(influence(gullies()).is_everywhere());
     Erode flat_crest = gullies();
-    flat_crest.peak_height = flat_crest.valley_height;
+    flat_crest.peak_height = flat_crest.foot_height;
     CHECK_FALSE(is_valid(flat_crest));
     Erode no_slope = gullies();
     no_slope.full_slope = 0.0;
@@ -662,12 +710,12 @@ TEST_CASE("a prepared region evaluates exactly like each point", "[model][evalua
             at_radius({.x = rng.uniform(-0.15, 0.15), .y = rng.uniform(-0.15, 0.15), .z = 1.0},
                       radius + rng.uniform(-40.0, 40.0));
         const Box box = Box{.min = c, .max = c}.expanded(rng.uniform(0.5, 40.0));
-        const Evaluator field(ops, box);
+        const Evaluator field(ops, box, 1.0);
         for (int j = 0; j < 50; ++j) {
             const Vec3 p{.x = rng.uniform(box.min.x, box.max.x),
                          .y = rng.uniform(box.min.y, box.max.y),
                          .z = rng.uniform(box.min.z, box.max.z)};
-            REQUIRE(field(p, 1.0) == evaluate(ops, p, 1.0));
+            REQUIRE(field(p) == evaluate(ops, p, 1.0));
         }
     }
 }
@@ -697,7 +745,7 @@ TEST_CASE("regions refined from a prepared region evaluate exactly like each poi
             at_radius({.x = rng.uniform(-0.15, 0.15), .y = rng.uniform(-0.15, 0.15), .z = 1.0},
                       radius + rng.uniform(-40.0, 40.0));
         const Box box = Box{.min = c, .max = c}.expanded(rng.uniform(5.0, 60.0));
-        const Evaluator field(ops, box);
+        const Evaluator field(ops, box, 1.0);
         for (int j = 0; j < 6; ++j) {
             // A part of the box, refined once and then again within itself.
             const Vec3 corner{.x = rng.uniform(box.min.x, box.max.x),
@@ -709,13 +757,13 @@ TEST_CASE("regions refined from a prepared region evaluate exactly like each poi
                                    .z = rng.uniform(corner.z, box.max.z)}};
             const Evaluator local = field.within(part);
             const Evaluator finer = local.within(Box{.min = part.min, .max = part.min});
-            REQUIRE(finer(part.min, 1.0) == evaluate(ops, part.min, 1.0));
-            const FieldBound b = local.bound(1.0);
+            REQUIRE(finer(part.min) == evaluate(ops, part.min, 1.0));
+            const FieldBound b = local.bound();
             for (int k = 0; k < 25; ++k) {
                 const Vec3 p{.x = rng.uniform(part.min.x, part.max.x),
                              .y = rng.uniform(part.min.y, part.max.y),
                              .z = rng.uniform(part.min.z, part.max.z)};
-                const FieldSample at = local(p, 1.0);
+                const FieldSample at = local(p);
                 REQUIRE(at == evaluate(ops, p, 1.0));
                 REQUIRE(at.distance >= b.distance.lo);
                 REQUIRE(at.distance <= b.distance.hi);
@@ -764,7 +812,7 @@ TEST_CASE("sectors, columns among them, evaluate exactly like each point", "[mod
         const Sector sector{.axis = axis,
                             .cone = rng.uniform(0.0, 0.05),
                             .radii = {.lo = mid - tall, .hi = mid + tall}};
-        const Evaluator field(ops, sector);
+        const Evaluator field(ops, sector, 1.0);
         // Narrower in turn: a sector within it, then that sector's column, then a stretch of the
         // column, the same directions with only the radii narrowed.
         const Vec3 inner_axis = in_sector(
@@ -781,10 +829,10 @@ TEST_CASE("sectors, columns among them, evaluate exactly like each point", "[mod
         for (const auto& [region, prepared] :
              {std::pair{sector, &field}, std::pair{inner, &local}, std::pair{column, &line},
               std::pair{stretch, &part}}) {
-            const FieldBound b = prepared->bound(1.0);
+            const FieldBound b = prepared->bound();
             for (int k = 0; k < 25; ++k) {
                 const Vec3 p = in_sector(region, rng);
-                const FieldSample at = (*prepared)(p, 1.0);
+                const FieldSample at = (*prepared)(p);
                 REQUIRE(at == evaluate(ops, p, 1.0));
                 REQUIRE(at.distance >= b.distance.lo);
                 REQUIRE(at.distance <= b.distance.hi);
@@ -800,8 +848,8 @@ TEST_CASE("a column is prepared by its direction, not by the box around it", "[m
     const Vec3 d{.x = std::sin(0.112), .z = std::cos(0.112)};
     const Sector column{
         .axis = d, .cone = 0.0, .radii = {.lo = radius - 40.0, .hi = radius + 40.0}};
-    const FieldBound b = Evaluator(ops, column).bound(1.0);
-    const FieldBound flat = Evaluator(std::vector<Operation>{planet()}, column).bound(1.0);
+    const FieldBound b = Evaluator(ops, column, 1.0).bound();
+    const FieldBound flat = Evaluator(std::vector<Operation>{planet()}, column, 1.0).bound();
     CHECK(b.distance.lo == flat.distance.lo);
     CHECK(b.distance.hi == flat.distance.hi);
 }

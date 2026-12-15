@@ -112,12 +112,13 @@ Result<ChunkHistory> chunk_history(terrain_store::TerrainStore& store, Operation
             return std::unexpected{std::move(operations.error())};
         }
         const std::vector<bool> kept = model::relevant_mask(*operations, *frame);
+        const std::vector<double> reads = model::lookarounds(*operations, frame->spacing);
         double reach = 0.0;
         ChunkHistory history;
         for (std::size_t i = 0; i < kept.size(); ++i) {
             if (kept[i]) {
                 reach += model::reach_within((*operations)[i], frame->samples) +
-                         model::lookaround_reach((*operations)[i]);
+                         model::lookaround_reach(reads[i]);
                 history.operations.push_back(std::move((*operations)[i]));
                 history.newest = std::max(history.newest, (*headers)[i].sequence);
             }

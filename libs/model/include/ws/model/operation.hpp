@@ -230,8 +230,9 @@ struct Hollow {
 // Gullies worn down the slopes of the ground as it stands before this operation: branching into
 // one another, deepest on the steepest ground and none on flat ground, moving the surface by at
 // most `amplitude` metres. Octaves start at `wavelength` metres and halve; each shows only where
-// the model is sampled finely enough. The slope is read from the ground around each point,
-// smoothed over an eighth of the wavelength.
+// the model is sampled finely enough. The slope is read from the ground on a lattice an eighth
+// of the wavelength apart, or as far apart as the samples where they are farther, and smoothed
+// between its points.
 struct Erode {
     std::uint64_t seed = 0;
     double amplitude = 1.0;
@@ -241,9 +242,10 @@ struct Erode {
     double gain = 0.5;
     // Ground this steep, in rise per run, or steeper wears fully; gentler ground wears less.
     double full_slope = 1.0;
-    // Heights above the reference radius where gullies give way to creases, as on valley floors,
-    // and to crests, as on peaks; between the two, to a blend of both.
-    double valley_height = 0.0;
+    // Heights above the reference radius between which what gullies give way to, where they fade
+    // on gentler ground, rises from the slope's mean level, so low ground is neither raised nor
+    // lowered on the whole, to the crests of peaks, which gullies only cut down from.
+    double foot_height = 0.0;
     double peak_height = 1.0;
     // Gullies are laid out on a sphere of this radius about the planet's centre.
     double reference_radius = 1.0;
@@ -268,7 +270,16 @@ using Operation =
 // How far the operation can move the distance at any point, in either direction.
 [[nodiscard]] double reach(const Operation& op);
 
-// How far from a point the operation reads the field earlier operations made, to act there.
-[[nodiscard]] double lookaround(const Operation& op);
+// Between the points of the lattice erosion reads the ground on, when sampled at this spacing;
+// 0 where its octaves are all too fine to show and it reads nothing.
+[[nodiscard]] double erosion_step(const Erode& op, double spacing);
+
+// How far from a point the operation reads the field earlier operations made, to act there when
+// sampled at this spacing.
+[[nodiscard]] double lookaround(const Operation& op, double spacing);
+// How far from a sample this far apart each of these operations, in history order, may read: an
+// operation reading the field samples the operations before it farther apart, at which they may
+// read farther in turn.
+[[nodiscard]] std::vector<double> lookarounds(std::span<const Operation> ops, double spacing);
 
 } // namespace ws::model

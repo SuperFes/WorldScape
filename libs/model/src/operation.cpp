@@ -187,8 +187,8 @@ bool is_valid(const Operation& op) {
             [](const Erode& o) {
                 return non_negative(o.amplitude) && positive(o.wavelength) && o.octaves >= 1 &&
                        o.octaves <= 32 && positive(o.gain) && o.gain <= 1.0 &&
-                       positive(o.full_slope) && std::isfinite(o.valley_height) &&
-                       std::isfinite(o.peak_height) && o.valley_height < o.peak_height &&
+                       positive(o.full_slope) && std::isfinite(o.foot_height) &&
+                       std::isfinite(o.peak_height) && o.foot_height < o.peak_height &&
                        positive(o.reference_radius) && valid_ramp(o.ramp);
             },
         },
@@ -247,11 +247,44 @@ double reach(const Operation& op) {
                       op);
 }
 
-double lookaround(const Operation& op) {
-    // Erosion reads the slope across an eighth of its largest gullies: fine enough to follow
-    // the valleys they run into, coarse enough to ignore the detail they cut across.
+double erosion_step(const Erode& op, double spacing) {
+    // Fine enough to follow the valleys its largest gullies run into, coarse enough to ignore the
+    // detail they cut across; doubled until no finer than the samples. Its octaves all vanish
+    // once the samples are half its wavelength apart, where the step reaches that half.
+    const double largest = op.wavelength / 2.0;
+    if (!(spacing < largest)) {
+        return 0.0;
+    }
+    double step = op.wavelength / 8.0;
+    while (step < spacing) {
+        step *= 2.0;
+    }
+    return step;
+}
+
+double lookaround(const Operation& op, double spacing) {
+    // A point reads the lattice points within one and a half steps along each axis.
     const auto* erode = std::get_if<Erode>(&op);
-    return erode != nullptr ? erode->wavelength / 8.0 : 0.0;
+    return erode != nullptr ? 1.5 * std::numbers::sqrt3 * erosion_step(*erode, spacing) : 0.0;
+}
+
+std::vector<double> lookarounds(std::span<const Operation> ops, double spacing) {
+    std::vector<double> out(ops.size(), 0.0);
+    // An erosion samples the operations before it on its lattice, no finer than its own samples:
+    // an earlier erosion then reads as far as the coarsest spacing it can be sampled at, short of
+    // where its gullies all vanish.
+    double coarsest = spacing;
+    for (std::size_t i = ops.size(); i-- > 0;) {
+        const auto* erode = std::get_if<Erode>(&ops[i]);
+        const double vanishing = erode != nullptr ? erode->wavelength / 2.0 : 0.0;
+        if (!(spacing < vanishing)) {
+            continue;
+        }
+        const double at = std::min(coarsest, std::nextafter(vanishing, 0.0));
+        out[i] = lookaround(ops[i], at);
+        coarsest = std::max(coarsest, erosion_step(*erode, at));
+    }
+    return out;
 }
 
 } // namespace ws::model

@@ -92,7 +92,7 @@ std::vector<Operation> samples() {
               .octaves = 9,
               .gain = 0.45,
               .full_slope = 0.35,
-              .valley_height = -12.25,
+              .foot_height = -12.25,
               .peak_height = 980.0,
               .reference_radius = 12500.0,
               .ramp = {{.height = 0.0, .scale = 0.1}, {.height = 600.0, .scale = 1.0}}},

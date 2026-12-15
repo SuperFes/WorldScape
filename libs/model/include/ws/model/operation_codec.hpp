@@ -28,7 +28,7 @@ namespace ws::model {
 //             direction xyz, width, bed radius, floor, rise
 //   Hollow:   version, f64 reference radius, band, u32 vertex count, then per vertex f64
 //             direction xyz, width, depth, floor
-//   Erode:    version, u8 octaves, u64 seed, f64 amplitude, wavelength, gain, full slope, valley
+//   Erode:    version, u8 octaves, u64 seed, f64 amplitude, wavelength, gain, full slope, foot
 //             height, peak height, reference radius, ramp
 //
 // Doubles are written as their IEEE bits, so a decoded operation is the one encoded, bit for bit.

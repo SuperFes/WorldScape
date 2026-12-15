@@ -54,15 +54,16 @@ Result<ChunkFrame> chunk_frame(const terrain::ChunkLayout& layout, spatial::Cell
     };
 }
 
-double lookaround_reach(const Operation& op) {
+double lookaround_reach(double lookaround) {
     // Fields made by raising heights change faster than a true distance on steep ground, by the
     // square root of one plus the slope squared: 4 holds slopes under 3.8, about 75 degrees.
     constexpr double steepest_field = 4.0;
-    return (1.0 + steepest_field) * lookaround(op);
+    return (1.0 + steepest_field) * lookaround;
 }
 
 std::vector<bool> relevant_mask(std::span<const Operation> ops, const ChunkFrame& frame) {
     std::vector<bool> keep(ops.size(), false);
+    const std::vector<double> reads = lookarounds(ops, frame.spacing);
     double later_reach = 0.0;
     double later_lookaround = 0.0;
     const double saturation = saturation_spacings * frame.spacing;
@@ -75,7 +76,7 @@ std::vector<bool> relevant_mask(std::span<const Operation> ops, const ChunkFrame
             box_gap(influence(op), frame.samples) < saturation + later_reach + later_lookaround;
         if (keep[i]) {
             later_reach += reach_within(op, frame.samples);
-            later_lookaround += lookaround_reach(op);
+            later_lookaround += lookaround_reach(reads[i]);
         }
     }
     return keep;
@@ -141,8 +142,8 @@ Result<terrain::ChunkSamples> sample_chunk(const terrain::ChunkLayout& layout, s
     const std::vector<Operation> active = relevant_operations(ops, *frame);
     const double spacing = frame->spacing;
 
-    const Evaluator field(active, frame->samples);
-    if (const auto uniform = uniform_sample(field.bound(spacing), spacing)) {
+    const Evaluator field(active, frame->samples, spacing);
+    if (const auto uniform = uniform_sample(field.bound(), spacing)) {
         return terrain::ChunkSamples::filled(*uniform);
     }
 
@@ -160,13 +161,13 @@ Result<terrain::ChunkSamples> sample_chunk(const terrain::ChunkLayout& layout, s
                           unsigned edge) {
         Evaluator local = parent.within(
             Box{.min = at(x0, y0, z0), .max = at(x0 + edge - 1, y0 + edge - 1, z0 + edge - 1)});
-        const auto uniform = uniform_sample(local.bound(spacing), spacing);
+        const auto uniform = uniform_sample(local.bound(), spacing);
         if (uniform || edge == fine_block_edge) {
             for (unsigned z = z0; z < z0 + edge; ++z) {
                 for (unsigned y = y0; y < y0 + edge; ++y) {
                     for (unsigned x = x0; x < x0 + edge; ++x) {
                         samples[terrain::ChunkSamples::index(x, y, z)] =
-                            uniform ? *uniform : quantize(local(at(x, y, z), spacing), spacing);
+                            uniform ? *uniform : quantize(local(at(x, y, z)), spacing);
                     }
                 }
             }
