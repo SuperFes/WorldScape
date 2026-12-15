@@ -249,6 +249,40 @@ Contour smoothed(const Contour& contour, double sigma) {
     return out;
 }
 
+std::vector<Vec3> smoothed_path(std::span<const Vec3> points, double sigma) {
+    const std::size_t n = points.size();
+    std::vector<Vec3> out(points.begin(), points.end());
+    if (n <= 2 || !(sigma > 0.0)) {
+        return out;
+    }
+    std::vector<double> along(n, 0.0);
+    for (std::size_t i = 1; i < n; ++i) {
+        along[i] =
+            along[i - 1] + dmath::atan2(dmath::length(dmath::cross(points[i - 1], points[i])),
+                                        dmath::dot(points[i - 1], points[i]));
+    }
+    for (std::size_t i = 1; i + 1 < n; ++i) {
+        const double s = std::min(sigma, std::min(along[i], along[n - 1] - along[i]) / 3.0);
+        if (!(s > 0.0)) {
+            continue;
+        }
+        // Three of the narrowed sigma never reach past either end.
+        const double reach = 3.0 * s;
+        const double spread = 2.0 * s * s;
+        Vec3 sum = points[i];
+        for (std::size_t j = i + 1; j < n && along[j] - along[i] <= reach; ++j) {
+            const double d = along[j] - along[i];
+            sum = sum + (points[j] * dmath::exp(-(d * d) / spread));
+        }
+        for (std::size_t back = 1; back <= i && along[i] - along[i - back] <= reach; ++back) {
+            const double d = along[i] - along[i - back];
+            sum = sum + (points[i - back] * dmath::exp(-(d * d) / spread));
+        }
+        out[i] = dmath::normalized(sum);
+    }
+    return out;
+}
+
 std::vector<std::size_t> simplify(const Contour& contour, double tolerance) {
     const std::size_t n = contour.size();
     std::vector<std::size_t> kept;

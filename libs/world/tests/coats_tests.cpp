@@ -8,8 +8,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstdint>
+#include <numbers>
 #include <vector>
 
 using namespace ws::world;
@@ -109,6 +112,32 @@ TEST_CASE("biome coats paint each region's ground with its biome", "[world][coat
     CHECK(checked > 300);
 }
 
+TEST_CASE("biome borders follow the climate's curves, not the cells between", "[world][coats]") {
+    // Tundra on a cap whose rim is a circle tilted across the cells.
+    const Grid grid = unwrap(Grid::create(16));
+    const Vec3 axis = ws::dmath::normalized(Vec3{.x = 0.4, .y = -0.3, .z = 1.0});
+    constexpr double rim = 0.3;
+    std::vector<Classified> cells(grid.cell_count());
+    for (CellId c = 0; c < grid.cell_count(); ++c) {
+        // As firmly as the cell lies from the rim, as a climate's cells do from a threshold.
+        const double along = ws::dmath::dot(grid.centre(c), axis);
+        cells[c] = {.biome = along > rim ? Biome::Tundra : Biome::Savanna,
+                    .margin = std::abs(along - rim)};
+    }
+    const Coats coats = biome_coats(grid, cells, settings());
+    REQUIRE(coats.paints.size() == 2);
+    const auto& loop = *coats.paints[1].loop;
+    const double cell = std::sqrt(4.0 * std::numbers::pi / static_cast<double>(grid.cell_count()));
+    // Simplified coarsely or left as traced, the border strays from the rim by more.
+    double worst = 0.0;
+    for (const auto& v : loop.vertices()) {
+        const double off = std::abs(std::asin(ws::dmath::dot(v.direction, axis)) - std::asin(rim));
+        worst = std::max(worst, off);
+    }
+    INFO("worst " << worst / cell << " cells");
+    CHECK(worst < 0.05 * cell);
+}
+
 TEST_CASE("one biome everywhere is one coat", "[world][coats]") {
     const Grid grid = unwrap(Grid::create(6));
     const std::vector<Classified> cells(grid.cell_count(),
@@ -139,5 +168,5 @@ TEST_CASE("biome coats are deterministic", "[world][coats][determinism]") {
         }
     }
     INFO("hash " << h);
-    CHECK(h == 0x940589c4fd09aabfULL);
+    CHECK(h == 0x7bd70f75df299418ULL);
 }

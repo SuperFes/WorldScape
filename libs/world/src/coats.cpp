@@ -26,9 +26,13 @@ namespace {
 using geodesic::RegionId;
 using geodesic::Regions;
 
-// Borders simplify to within a quarter of a cell, halving while an outline crosses itself; past
-// the last halving they keep every point.
-constexpr double tolerance_cells = 0.25;
+// Borders are smoothed along their length over this many cells, taking out the zigzag between
+// cells while keeping every bend the climate resolves.
+constexpr double smoothing_cells = 0.6;
+// Smoothed borders simplify to within this share of a cell, close enough that curves stay
+// curves, halving while an outline crosses itself; past the last halving they keep every point
+// of the border as traced.
+constexpr double tolerance_cells = 1.0 / 16.0;
 constexpr int tolerance_halvings = 4;
 constexpr int unsimplified = tolerance_halvings + 1;
 // How far a border frays into the region painted before it.
@@ -79,6 +83,25 @@ std::uint32_t outward_outline(const Regions& r, RegionId region,
     return 0;
 }
 
+// A chain smoothed along its length; a chain between two junctions keeps its ends on them.
+std::vector<dmath::Vec3> smoothed(const Regions::Chain& chain, double cell) {
+    const double sigma = smoothing_cells * cell;
+    if (!chain.closed) {
+        return geodesic::smoothed_path(chain.points, sigma);
+    }
+    geodesic::Contour loop;
+    loop.reserve(chain.points.size());
+    for (const dmath::Vec3& p : chain.points) {
+        loop.push_back({.direction = p});
+    }
+    std::vector<dmath::Vec3> out;
+    out.reserve(loop.size());
+    for (const geodesic::ContourPoint& p : geodesic::smoothed(loop, sigma)) {
+        out.push_back(p.direction);
+    }
+    return out;
+}
+
 // A chain's points kept at a number of halvings of the tolerance.
 std::vector<dmath::Vec3> simplified(const Regions::Chain& chain, int halvings, double cell) {
     if (halvings >= unsimplified) {
@@ -88,7 +111,7 @@ std::vector<dmath::Vec3> simplified(const Regions::Chain& chain, int halvings, d
     for (int h = 0; h < halvings; ++h) {
         tolerance *= 0.5;
     }
-    std::vector<dmath::Vec3> path = chain.points;
+    std::vector<dmath::Vec3> path = smoothed(chain, cell);
     if (chain.closed) {
         path.push_back(chain.points.front());
     }

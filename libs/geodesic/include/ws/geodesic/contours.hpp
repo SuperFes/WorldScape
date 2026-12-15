@@ -35,6 +35,13 @@ using Contour = std::vector<ContourPoint>;
 // `sigma` that is not positive, are returned unchanged.
 [[nodiscard]] Contour smoothed(const Contour& contour, double sigma);
 
+// An open path smoothed the same way, its ends kept where they are: each point is smoothed over
+// no more than a third of its distance along the path to the nearer end, so the path still meets
+// its ends, and whatever else meets it there. Two points or fewer, or a `sigma` that is not
+// positive, are returned unchanged.
+[[nodiscard]] std::vector<dmath::Vec3> smoothed_path(std::span<const dmath::Vec3> points,
+                                                     double sigma);
+
 // The points of a closed contour to keep so none left out is farther than `tolerance` radians
 // from the arc between the kept points either side of it (Douglas-Peucker on the sphere), in
 // order. Contours of three points or fewer are kept whole.

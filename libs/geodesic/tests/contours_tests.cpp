@@ -187,3 +187,33 @@ TEST_CASE("smoothing a small loop never counts a point twice", "[geodesic][conto
         CHECK(angle(p.direction, pole) == Catch::Approx(first).epsilon(1e-9));
     }
 }
+
+TEST_CASE("smoothing a path takes out its zigzag and keeps its ends", "[geodesic][contours]") {
+    // Along the equator, zigzagging north and south every point.
+    constexpr std::size_t n = 120;
+    constexpr double step = 0.01;
+    constexpr double zig = 0.002;
+    std::vector<Vec3> path;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double lon = step * static_cast<double>(i);
+        const double lat = i % 2 == 0 ? zig : -zig;
+        path.push_back({.x = std::cos(lat) * std::cos(lon),
+                        .y = std::cos(lat) * std::sin(lon),
+                        .z = std::sin(lat)});
+    }
+    const std::vector<Vec3> smooth = smoothed_path(path, 2.0 * step);
+    REQUIRE(smooth.size() == n);
+    CHECK(smooth.front() == path.front());
+    CHECK(smooth.back() == path.back());
+    // Away from the ends, where the full smoothing reaches, the zigzag is gone.
+    for (std::size_t i = 20; i + 20 < n; ++i) {
+        CHECK(std::abs(std::asin(smooth[i].z)) < 0.02 * zig);
+        CHECK(ws::dmath::length(smooth[i]) == Catch::Approx(1.0));
+    }
+    // Nearer the ends, less: the point beside an end hardly moves.
+    CHECK(std::abs(std::asin(smooth[1].z)) > 0.5 * zig);
+
+    const std::vector<Vec3> two{path[0], path[1]};
+    CHECK(smoothed_path(two, step) == two);
+    CHECK(smoothed_path(path, 0.0) == path);
+}
