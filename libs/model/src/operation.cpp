@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <numbers>
 
 namespace ws::model {
@@ -133,6 +134,21 @@ bool valid_ramp(std::span<const RampStop> ramp) noexcept {
     return true;
 }
 
+// Ground displaced by a ramped amount keeps its order where the ramp changes by under one over
+// the amplitude's height; by at most a half it is stretched no more than twice over.
+bool keeps_order(const Displace& o) noexcept {
+    if (o.anchor != Anchor::Surface || o.ramp.size() < 2) {
+        return true;
+    }
+    for (auto hi = std::next(o.ramp.begin()); hi < o.ramp.end(); ++hi) {
+        const RampStop& lo = *std::prev(hi);
+        if (std::abs(hi->scale - lo.scale) * o.amplitude > 0.5 * (hi->height - lo.height)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 double ramp_scale(std::span<const RampStop> ramp, double height) noexcept {
@@ -167,14 +183,16 @@ bool is_valid(const Operation& op) {
                                    (o.pattern == Pattern::Rolling || o.pattern == Pattern::Ridged);
                 return known && non_negative(o.amplitude) && positive(o.wavelength) &&
                        o.octaves >= 1 && o.octaves <= 32 && positive(o.gain) && o.gain <= 1.0 &&
-                       positive(o.reference_radius) && valid_ramp(o.ramp);
+                       positive(o.reference_radius) && valid_ramp(o.ramp) && keeps_order(o);
             },
             [](const Paint& o) {
                 return is_valid(o.shape) && o.material != terrain::material_none;
             },
             [](const Uplift& o) {
+                // The band fades steeply enough at most to stretch the ground four times over.
                 return o.loop != nullptr && std::isfinite(o.height) &&
-                       positive(o.reference_radius) && positive(o.band) && valid_warp(o.warp);
+                       positive(o.reference_radius) && positive(o.band) &&
+                       std::abs(o.height) <= 0.5 * o.band && valid_warp(o.warp);
             },
             [](const SurfacePaint& o) {
                 return (o.loop == nullptr || o.course == nullptr) &&

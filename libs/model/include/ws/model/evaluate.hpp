@@ -78,20 +78,31 @@ private:
         std::uint32_t op = 0;
         // Only for operations with a loop.
         LoopRegion loop;
+        // How far from the centre the operation is evaluated for points of the region, once the
+        // operations after it have moved them up or down.
+        Interval radii;
     };
 
     Evaluator(std::shared_ptr<const std::vector<Operation>> ops, const Box& box,
               const Sector& sector, double spacing);
     void prepare_all();
-    // The operations before `end` that act within the region.
-    [[nodiscard]] std::vector<Active> prepared(const Sector& region, std::size_t end) const;
+    // The operations before `end` that act within the region. Folds of these ending at any
+    // earlier operation are prepared for too when `any_end` is set.
+    [[nodiscard]] std::vector<Active> prepared(const Sector& region, std::size_t end,
+                                               bool any_end) const;
     // Those of `active`, made ready over `from`, that act within `to`, a region inside it.
     [[nodiscard]] std::vector<Active> refine(std::span<const Active> active, const Sector& from,
-                                             const Sector& to) const;
+                                             const Sector& to, bool any_end) const;
+    // The region the ground lattices of the active erosions are read across.
+    [[nodiscard]] Sector lattice_region(const Sector& region) const;
     [[nodiscard]] Evaluator refined(const Box& box, const Sector& sector) const;
     // The field the active operations before `end` make at p.
     [[nodiscard]] FieldSample fold(std::span<const Active> active, std::uint32_t end, const Vec3& p,
                                    double spacing) const;
+    // The radius each of `active` acts at for p, each operation moving the ground moving all
+    // before it.
+    [[nodiscard]] std::vector<double> acting_radii(std::span<const Active> active, const Vec3& p,
+                                                   double spacing) const;
     [[nodiscard]] double erosion(const Erode& o, std::uint32_t op, const Vec3& p,
                                  double spacing) const;
     struct GroundLattice;

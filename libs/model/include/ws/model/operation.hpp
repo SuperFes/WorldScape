@@ -16,7 +16,9 @@ namespace ws::model {
 
 // The modelling operations shared by generation, editors and players. An operation changes the
 // model's signed distance field and materials; the model is what its operations, applied in
-// history order, make of empty space.
+// history order, make of empty space. Operations raising or lowering the ground move everything
+// made before them straight up or down from the planet's centre, caves and cut-away ground alike,
+// so they only ever move surfaces and never make new ones.
 
 enum class Combine : std::uint8_t {
     // Solid where the shape or the model is. Everything inside the shape takes its material, and
@@ -40,8 +42,9 @@ struct ShapeOp {
 };
 
 // What displacement noise is attached to. Surface noise follows the direction from the planet's
-// centre, so the detail rides with the ground when larger operations raise or lower it; volume
-// noise is fixed in space and gives overhangs and 3D texture.
+// centre and moves the ground up or down, so the detail rides with the ground when larger
+// operations raise or lower it; volume noise is fixed in space and roughens surfaces wherever they
+// face, giving overhangs and 3D texture.
 enum class Anchor : std::uint8_t { Surface, Volume };
 
 enum class Pattern : std::uint8_t {
@@ -66,7 +69,7 @@ inline constexpr std::size_t max_ramp_stops = 16;
 // The scale a ramp gives at ground `height` metres above its reference radius.
 [[nodiscard]] double ramp_scale(std::span<const RampStop> ramp, double height) noexcept;
 
-// Pushes the surface outwards by fractal noise of `amplitude` metres at most. Octaves start at
+// Moves the surface by fractal noise of `amplitude` metres at most. Octaves start at
 // `wavelength` metres and halve; each applies only where the model is sampled finely enough to
 // show it, which is what gives coarser levels of detail the same ground with less detail.
 struct Displace {
@@ -80,9 +83,11 @@ struct Displace {
     double gain = 0.5;
     // Surface noise is laid out on a sphere of this radius about the planet's centre.
     double reference_radius = 1.0;
-    // Scales the amplitude by the height of the ground under the point, as the model stands
-    // before this displacement, so detail can differ between plains, peaks and sea floors.
-    // Initialized explicitly so designated initializers may leave it out.
+    // Scales the amplitude by the height of the ground, as the model stands before this
+    // displacement, so detail can differ between plains, peaks and sea floors. Surface noise reads
+    // the height of the ground it moves; between stops the scale may change by at most half over
+    // the amplitude's height, so moved ground keeps its order. Initialized explicitly so
+    // designated initializers may leave it out.
     std::vector<RampStop> ramp{}; // NOLINT(readability-redundant-member-init)
 
     friend bool operator==(const Displace&, const Displace&) = default;
@@ -115,8 +120,8 @@ struct Warp {
 // the loop: sculpting a region up or down. The ease is steepest at the loop and its slope falls
 // off evenly to either side, so uplifts stacked half a width apart build an even incline. It acts
 // fully on ground within `band` metres of the reference radius and fades out over a second band
-// beyond, so ground far above or below is left alone. The loop is measured from where `warp`
-// moves each point.
+// beyond, so ground far above or below is left alone; the height is at most half the band. The
+// loop is measured from where `warp` moves each point.
 struct Uplift {
     std::shared_ptr<const SurfaceLoop> loop;
     double height = 0.0;

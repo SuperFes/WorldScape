@@ -210,9 +210,9 @@ TEST_CASE("a displacement's ramp scales it by the height of the ground beneath",
     half.ramp = {{.height = 0.0, .scale = 0.5}};
     Displace none = hills();
     none.ramp = {{.height = 0.0, .scale = 0.0}};
-    // Zero on the bare sphere, full on ground raised 30 m.
+    // Zero on the bare sphere, full on ground raised 100 m.
     Displace raised = hills();
-    raised.ramp = {{.height = 0.0, .scale = 0.0}, {.height = 30.0, .scale = 1.0}};
+    raised.ramp = {{.height = 0.0, .scale = 0.0}, {.height = 100.0, .scale = 1.0}};
     const std::vector<Operation> bare_ops{planet()};
     const std::vector<Operation> plain_ops{planet(), plain};
     const std::vector<Operation> half_ops{planet(), half};
@@ -230,10 +230,12 @@ TEST_CASE("a displacement's ramp scales it by the height of the ground beneath",
         REQUIRE(evaluate(none_ops, p, 0.0).distance == Approx(bare).margin(1e-9));
         REQUIRE(evaluate(raised_ops, p, 0.0).distance == Approx(bare).margin(1e-9));
     }
-    // On the plateau's settled top the ground stands 30 m up, so the displacement is whole.
-    const Vec3 top = at_radius({.z = 1.0}, radius + 30.0);
-    const std::vector<Operation> plateau_plain{planet(), plateau(), plain};
-    const std::vector<Operation> plateau_raised{planet(), plateau(), raised};
+    // On the plateau's settled top the ground stands 120 m up, so the displacement is whole.
+    Uplift high = plateau(120.0);
+    high.band = 240.0;
+    const Vec3 top = at_radius({.z = 1.0}, radius + 120.0);
+    const std::vector<Operation> plateau_plain{planet(), high, plain};
+    const std::vector<Operation> plateau_raised{planet(), high, raised};
     CHECK(evaluate(plateau_raised, top, 0.0).distance ==
           Approx(evaluate(plateau_plain, top, 0.0).distance).margin(1e-9));
 }
@@ -577,6 +579,48 @@ TEST_CASE("hollows sink whatever ground lies beneath them", "[model][evaluate]")
     // Nor beyond the rounded tips of its course.
     const Vec3 past = at_radius({.x = 0.1 + (30.0 / radius), .z = 1.0}, radius);
     CHECK(evaluate(sunk, past, 0.0) == evaluate(flat, past, 0.0));
+}
+
+TEST_CASE("ground raised after a cut never brings back what was cut away", "[model][evaluate]") {
+    // Cut to just above the old ground, as rivers cut theirs: above the top the field still
+    // measures to the ground cut away beneath it.
+    const std::vector<Vec3> course{{.x = -0.1, .z = 1.0}, {.x = 0.1, .z = 1.0}};
+    const Valley cut =
+        test::valley(course, {.bed_from = 990.0, .bed_to = 990.0, .top_radius = 1002.0});
+    Displace ridges = hills();
+    ridges.pattern = Pattern::Ridged;
+    for (const Operation& mover :
+         {Operation{ridges}, Operation{plateau()}, Operation{test::hollow(course, {})}}) {
+        const std::vector<Operation> bare{planet(), mover};
+        const std::vector<Operation> ops{planet(), cut, mover};
+        for (int i = 0; i <= 20; ++i) {
+            const Vec3 up = ws::dmath::normalized({.x = -0.05 + (0.005 * i), .z = 1.0});
+            // Up the column over the floor the ground ends once, at the floor moved as far as
+            // the bare ground is.
+            const double lift = -evaluate(bare, up * radius, 0.0).distance;
+            REQUIRE(evaluate(ops, up * (990.0 + lift), 0.0).distance == Approx(0.0).margin(1e-9));
+            int crossings = 0;
+            bool solid = true;
+            for (int step = 0; step <= 600; ++step) {
+                const double r = 950.0 + (0.25 * step);
+                const bool here = evaluate(ops, up * r, 0.0).distance <= 0.0;
+                crossings += here != solid ? 1 : 0;
+                solid = here;
+            }
+            REQUIRE(crossings == 1);
+        }
+    }
+}
+
+TEST_CASE("raising the ground carries caves with it", "[model][evaluate]") {
+    const Operation cave = ShapeOp{.shape = Sphere{.centre = {.z = 960.0}, .radius = 10.0},
+                                   .combine = Combine::Subtract};
+    const std::vector<Operation> raised{planet(), cave, plateau()};
+    // On the plateau's settled top everything stands 30 m up, the cave too.
+    CHECK(evaluate(raised, Vec3{.z = 990.0}, 0.0).distance == Approx(10.0));
+    CHECK(evaluate(raised, Vec3{.z = 975.0}, 0.0).distance == Approx(-5.0));
+    CHECK(evaluate(raised, Vec3{.z = 960.0}, 0.0).distance < 0.0);
+    CHECK(evaluate(raised, Vec3{.z = 1030.0}, 0.0).distance == Approx(0.0).margin(1e-9));
 }
 
 TEST_CASE("erosion wears gullies down slopes and leaves level ground alone", "[model][evaluate]") {
@@ -969,8 +1013,18 @@ TEST_CASE("operations are checked and know their reach", "[model][operation]") {
     d.gain = 1.5;
     CHECK_FALSE(is_valid(d));
     d = hills();
+    d.ramp = {{.height = 0.0, .scale = 0.5}, {.height = 40.0, .scale = 1.0}};
+    CHECK(is_valid(d));
+    // Ground displaced by more than half the amplitude over 10 m could overturn.
+    d.ramp = {{.height = 0.0, .scale = 0.5}, {.height = 10.0, .scale = 1.0}};
+    CHECK_FALSE(is_valid(d));
+    d.ramp = {{.height = 0.0, .scale = 1.0}, {.height = 10.0, .scale = 0.5}};
+    CHECK_FALSE(is_valid(d));
+    // Volume noise moves no ground, so it keeps nothing in order.
+    d.anchor = Anchor::Volume;
     d.ramp = {{.height = 0.0, .scale = 0.5}, {.height = 10.0, .scale = 1.0}};
     CHECK(is_valid(d));
+    d = hills();
     d.ramp = {{.height = 10.0, .scale = 0.5}, {.height = 0.0, .scale = 1.0}};
     CHECK_FALSE(is_valid(d));
     d.ramp = {{.height = 0.0, .scale = 0.5}, {.height = 0.0, .scale = 1.0}};
@@ -997,6 +1051,9 @@ TEST_CASE("operations are checked and know their reach", "[model][operation]") {
     u = plateau();
     u.height = nan;
     CHECK_FALSE(is_valid(u));
+    // Higher than half its band, the fade could overturn the ground.
+    CHECK(is_valid(plateau(-40.0)));
+    CHECK_FALSE(is_valid(plateau(40.5)));
     u = plateau();
     u.warp = wander();
     CHECK(is_valid(u));
@@ -1193,5 +1250,5 @@ TEST_CASE("evaluation is deterministic", "[model][evaluate][determinism]") {
         h = (h ^ std::bit_cast<std::uint64_t>(s.distance)) * 0x100000001b3ULL;
     }
     INFO("hash " << std::to_string(h));
-    CHECK(h == 0xda727447e9492664ULL);
+    CHECK(h == 0xca71caa46c5d2255ULL);
 }

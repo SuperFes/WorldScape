@@ -13,10 +13,12 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <numbers>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -195,6 +197,66 @@ bool reaches(const Operation& op, const Interval& radii) noexcept {
     return true;
 }
 
+// Whether the operation moves the ground straight up or down along each direction from the
+// centre. It moves everything made before it with the ground, so the operations before it are read
+// where the ground it moved stood.
+bool moves_ground(const Operation& op) noexcept {
+    if (const auto* d = std::get_if<Displace>(&op)) {
+        return d->anchor == Anchor::Surface;
+    }
+    return std::holds_alternative<Uplift>(op) || std::holds_alternative<Erode>(op) ||
+           std::holds_alternative<Hollow>(op);
+}
+
+Interval ramp_scales(std::span<const RampStop> ramp) noexcept {
+    if (ramp.empty()) {
+        return {.lo = 1.0, .hi = 1.0};
+    }
+    Interval out{.lo = ramp.front().scale, .hi = ramp.front().scale};
+    for (const RampStop& stop : ramp) {
+        out = {.lo = std::min(out.lo, stop.scale), .hi = std::max(out.hi, stop.scale)};
+    }
+    return out;
+}
+
+Interval product(const Interval& a, const Interval& b) noexcept {
+    const std::array corners{a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi};
+    return {.lo = std::ranges::min(corners), .hi = std::ranges::max(corners)};
+}
+
+// Where ground displaced by `h` scaled by the ramp at its own height stood before, to stand at
+// `at` after: valid ramps change slowly enough against the amplitude that ground keeps its order,
+// so there is exactly one such place.
+double unramped(std::span<const RampStop> ramp, double reference, double h, double at) noexcept {
+    if (ramp.empty()) {
+        return at - h;
+    }
+    const auto raised = [&](const RampStop& stop) {
+        return reference + stop.height + (h * stop.scale);
+    };
+    if (!(at > raised(ramp.front()))) {
+        return at - (h * ramp.front().scale);
+    }
+    for (auto hi = std::next(ramp.begin()); hi != ramp.end(); ++hi) {
+        const RampStop& lo = *std::prev(hi);
+        if (at < raised(*hi)) {
+            const double slope = (hi->scale - lo.scale) / (hi->height - lo.height);
+            return reference + lo.height + ((at - raised(lo)) / (1.0 + (h * slope)));
+        }
+    }
+    return at - (h * ramp.back().scale);
+}
+
+// The radii operations before one raising the ground by `lift` act at, for points it acts on at
+// `radii`; when folds may end before it, anywhere it may not have moved them either.
+Interval beneath(const Interval& radii, Interval lift, bool any_end) noexcept {
+    if (any_end) {
+        lift = {.lo = std::min(lift.lo, 0.0), .hi = std::max(lift.hi, 0.0)};
+    }
+    const double lo = std::max(0.0, radii.lo - lift.hi);
+    return {.lo = lo, .hi = std::max(lo, radii.hi - lift.lo)};
+}
+
 // A loop an operation acts across, and how far from it, as a share of each vertex's width, the
 // operation still varies: uplifts ease across half the width either side, paints fray out to the
 // whole width beyond.
@@ -324,6 +386,68 @@ std::vector<std::uint32_t> prepare_course(const CourseView& o, const Sector& reg
         }
     }
     return edges;
+}
+
+// What the operation needs from the region, or nothing where it leaves the region alone; worked
+// out from what it needed over a region holding this one, when given.
+std::optional<Evaluator::LoopRegion> loop_region(const Operation& op, const Sector& region,
+                                                 const Evaluator::LoopRegion* from) {
+    const auto among =
+        from != nullptr ? std::optional{std::span<const std::uint32_t>{from->edges}} : std::nullopt;
+    if (const auto course = course_of(op)) {
+        auto edges = prepare_course(*course, region, among);
+        if (edges.empty()) {
+            return std::nullopt;
+        }
+        return Evaluator::LoopRegion{.settled = false, .edges = std::move(edges)};
+    }
+    const auto view = loop_view(op);
+    if (from != nullptr && (!view || from->settled)) {
+        return *from;
+    }
+    if (!view) {
+        return Evaluator::LoopRegion{.settled = true, .edges = {}};
+    }
+    Preparation p = prepare(*view, region, among);
+    if (p.kind == Prepared::Outside) {
+        return std::nullopt;
+    }
+    return Evaluator::LoopRegion{.settled = p.kind == Prepared::Inside,
+                                 .edges = std::move(p.edges)};
+}
+
+// How far an operation moving the ground can raise it, a negative raise lowering it, at points it
+// acts on at `radii`; nothing for other operations.
+std::optional<Interval> lift_range(const Operation& op, const Evaluator::LoopRegion& loop,
+                                   const Interval& radii) {
+    if (!moves_ground(op)) {
+        return std::nullopt;
+    }
+    return std::visit(
+        Overloaded{
+            [&](const Uplift& o) {
+                // The ease is 1 where settled inside and anywhere from 0 to 1 elsewhere.
+                const Interval w = band_weights(o, radii);
+                const double x = o.height * (loop.settled ? 1.0 : 0.0) * w.lo;
+                const double y = o.height * w.hi;
+                return Interval{.lo = std::min(x, y), .hi = std::max(x, y)};
+            },
+            [&](const Displace& o) { return product(height_range(o), ramp_scales(o.ramp)); },
+            [&](const Erode& o) {
+                const double most = o.amplitude * ramp_scales(o.ramp).hi;
+                return Interval{.lo = -most, .hi = most};
+            },
+            [&](const Hollow& o) {
+                double deepest = 0.0;
+                for (const std::uint32_t e : loop.edges) {
+                    deepest =
+                        std::max({deepest, (*o.sections)[e].depth, (*o.sections)[e + 1].depth});
+                }
+                return Interval{.lo = -deepest, .hi = 0.0};
+            },
+            [](const auto&) { return Interval{}; },
+        },
+        op);
 }
 
 // How far into the valley's cut p lies, positive inside it, from the arcs among `edges` whose
@@ -496,6 +620,72 @@ bool paints(const SurfacePaint& o, const Evaluator::LoopRegion& region, const Ve
     return beyond <= 0.0 || beyond < n.width * fringe(o, direction, spacing);
 }
 
+// Applies an operation that moves no ground to the field at q, `at` from the centre.
+void apply(const Operation& op, const Evaluator::LoopRegion& loop, const Vec3& q, double at,
+           double spacing, FieldSample& s) {
+    std::visit(Overloaded{
+                   [&](const ShapeOp& o) {
+                       const double d = distance(o.shape, q);
+                       switch (o.combine) {
+                       case Combine::Add:
+                           if (d <= 0.0 || d < s.distance) {
+                               s.material = o.material;
+                           }
+                           s.distance = smooth_min(s.distance, d, o.blend);
+                           break;
+                       case Combine::Subtract:
+                           s.distance = smooth_max(s.distance, -d, o.blend);
+                           break;
+                       case Combine::Intersect:
+                           s.distance = smooth_max(s.distance, d, o.blend);
+                           break;
+                       }
+                   },
+                   [&](const Displace& o) {
+                       if (o.anchor == Anchor::Surface) {
+                           return;
+                       }
+                       const double scale =
+                           ramp_scale(o.ramp, at - s.distance - o.reference_radius);
+                       if (scale > 0.0) {
+                           s.distance -= scale * height(o, q, spacing);
+                       }
+                   },
+                   [&](const Paint& o) {
+                       if (distance(o.shape, q) <= 0.0) {
+                           s.material = o.material;
+                       }
+                   },
+                   [&](const SurfacePaint& o) {
+                       if (paints(o, loop, q, at, s.distance, spacing)) {
+                           s.material = o.material;
+                       }
+                   },
+                   [&](const Valley& o) {
+                       if (const auto cut = valley_cut(o, loop.edges, q, at)) {
+                           s.distance = std::max(s.distance, *cut);
+                       }
+                   },
+                   [](const Uplift&) {},
+                   [](const Hollow&) {},
+                   [](const Erode&) {},
+               },
+               op);
+}
+
+// The values a shape's distance takes at the points of a region's directions at `radii`.
+Interval distances(const Shape& shape, const Box& box, const Sector& sector,
+                   const Interval& radii) {
+    if (const auto* sphere = std::get_if<Sphere>(&shape);
+        sphere != nullptr && sphere->centre == Vec3{}) {
+        return Interval{.lo = radii.lo - sphere->radius, .hi = radii.hi - sphere->radius};
+    }
+    return distance_range(
+        shape, radii == sector.radii
+                   ? box
+                   : box_of(Sector{.axis = sector.axis, .cone = sector.cone, .radii = radii}));
+}
+
 } // namespace
 
 FieldSample evaluate(std::span<const Operation> ops, const Vec3& p, double spacing) {
@@ -542,39 +732,48 @@ Evaluator::Evaluator(std::shared_ptr<const std::vector<Operation>> ops, const Bo
                      const Sector& sector, double spacing)
     : ops_(std::move(ops)), box_(box), sector_(sector), spacing_(spacing) {}
 
-std::vector<Evaluator::Active> Evaluator::prepared(const Sector& region, std::size_t end) const {
+std::vector<Evaluator::Active> Evaluator::prepared(const Sector& region, std::size_t end,
+                                                   bool any_end) const {
     std::vector<Active> out;
     out.reserve(end);
-    for (std::size_t i = 0; i < end; ++i) {
-        const auto index = static_cast<std::uint32_t>(i);
+    // From the last operation back, as each moves the ground the ones before it act at.
+    Interval radii = region.radii;
+    for (std::size_t i = end; i-- > 0;) {
         const Operation& op = (*ops_)[i];
-        if (!reaches(op, region.radii)) {
+        if (!reaches(op, radii)) {
             continue;
         }
-        if (const auto course = course_of(op)) {
-            auto edges = prepare_course(*course, region, std::nullopt);
-            if (!edges.empty()) {
-                out.push_back({.op = index, .loop = {.settled = false, .edges = std::move(edges)}});
-            }
+        auto loop = loop_region(op, region, nullptr);
+        if (!loop) {
             continue;
         }
-        const auto view = loop_view(op);
-        if (!view) {
-            out.push_back({.op = index, .loop = {.settled = true, .edges = {}}});
-            continue;
+        Active a{.op = static_cast<std::uint32_t>(i), .loop = std::move(*loop), .radii = radii};
+        if (const auto lift = lift_range(op, a.loop, radii)) {
+            radii = beneath(radii, *lift, any_end);
         }
-        Preparation p = prepare(*view, region, std::nullopt);
-        if (p.kind != Prepared::Outside) {
-            out.push_back(
-                {.op = index,
-                 .loop = {.settled = p.kind == Prepared::Inside, .edges = std::move(p.edges)}});
-        }
+        out.push_back(std::move(a));
     }
+    std::ranges::reverse(out);
     return out;
 }
 
+Sector Evaluator::lattice_region(const Sector& region) const {
+    // An erosion acts where the operations after it have moved the ground, and reads the field
+    // around there where the operations before it move it in turn: everywhere within how far they
+    // can all move it of the region, and how far they all look around.
+    double slack = 0.0;
+    for (const Active& a : active_) {
+        if (const auto lift = lift_range((*ops_)[a.op], a.loop, a.radii)) {
+            slack += std::max(std::abs(lift->lo), std::abs(lift->hi));
+        }
+    }
+    Sector moved = region;
+    moved.radii = {.lo = std::max(0.0, region.radii.lo - slack), .hi = region.radii.hi + slack};
+    return grown(moved, lookaround_);
+}
+
 void Evaluator::prepare_all() {
-    active_ = prepared(sector_, ops_->size());
+    active_ = prepared(sector_, ops_->size(), false);
     const std::vector<double> reads = lookarounds(*ops_, spacing_);
     std::size_t end = 0;
     for (const Active& a : active_) {
@@ -584,8 +783,8 @@ void Evaluator::prepare_all() {
         }
     }
     if (lookaround_ > 0.0) {
-        around_ = grown(sector_, lookaround_);
-        around_active_ = prepared(around_, end);
+        around_ = lattice_region(sector_);
+        around_active_ = prepared(around_, end, true);
         lattice_ = std::make_shared<GroundLattice>();
     }
 }
@@ -600,49 +799,43 @@ Evaluator Evaluator::within(const Sector& part) const {
 }
 
 std::vector<Evaluator::Active> Evaluator::refine(std::span<const Active> active, const Sector& from,
-                                                 const Sector& to) const {
+                                                 const Sector& to, bool any_end) const {
     std::vector<Active> out;
     out.reserve(active.size());
     // Over the same directions, only the radii have narrowed.
     const bool same_directions = to.axis == from.axis && to.cone == from.cone;
-    for (const Active& a : active) {
+    Interval radii = to.radii;
+    for (const Active& a : std::views::reverse(active)) {
         const Operation& op = (*ops_)[a.op];
-        if (!reaches(op, to.radii)) {
+        if (!reaches(op, radii)) {
             continue;
         }
+        Active narrowed{.op = a.op, .loop = {}, .radii = radii};
         if (same_directions) {
-            out.push_back(a);
-            continue;
-        }
-        if (const auto course = course_of(op)) {
-            auto edges = prepare_course(*course, to, std::span{a.loop.edges});
-            if (!edges.empty()) {
-                out.push_back({.op = a.op, .loop = {.settled = false, .edges = std::move(edges)}});
+            narrowed.loop = a.loop;
+        } else {
+            auto loop = loop_region(op, to, &a.loop);
+            if (!loop) {
+                continue;
             }
-            continue;
+            narrowed.loop = std::move(*loop);
         }
-        const auto view = loop_view(op);
-        if (!view || a.loop.settled) {
-            out.push_back(a);
-            continue;
+        if (const auto lift = lift_range(op, narrowed.loop, radii)) {
+            radii = beneath(radii, *lift, any_end);
         }
-        Preparation p = prepare(*view, to, std::span{a.loop.edges});
-        if (p.kind != Prepared::Outside) {
-            out.push_back(
-                {.op = a.op,
-                 .loop = {.settled = p.kind == Prepared::Inside, .edges = std::move(p.edges)}});
-        }
+        out.push_back(std::move(narrowed));
     }
+    std::ranges::reverse(out);
     return out;
 }
 
 Evaluator Evaluator::refined(const Box& box, const Sector& sector) const {
     Evaluator out{ops_, box, sector, spacing_};
-    out.active_ = refine(active_, sector_, sector);
+    out.active_ = refine(active_, sector_, sector, false);
     if (lookaround_ > 0.0) {
         out.lookaround_ = lookaround_;
-        out.around_ = grown(sector, lookaround_);
-        out.around_active_ = refine(around_active_, around_, out.around_);
+        out.around_ = out.lattice_region(sector);
+        out.around_active_ = refine(around_active_, around_, out.around_, true);
         out.lattice_ = lattice_;
     }
     return out;
@@ -655,62 +848,56 @@ FieldSample Evaluator::operator()(const Vec3& p) const {
 // Erosion reads the field earlier operations made, and an earlier erosion among them reads the
 // field made before it in turn: each call stops at an earlier operation, so it ends.
 // NOLINTBEGIN(misc-no-recursion)
+std::vector<double> Evaluator::acting_radii(std::span<const Active> active, const Vec3& p,
+                                            double spacing) const {
+    const double r = dmath::length(p);
+    std::vector<double> radii(active.size(), r);
+    if (!(r > 0.0)) {
+        return radii;
+    }
+    const Vec3 up = p * (1.0 / r);
+    WarpCache warps;
+    // From the last back: each moving the ground moved everything before it with it, so those
+    // are read where the ground it moved stood.
+    double at = r;
+    for (std::size_t n = active.size(); n-- > 0;) {
+        const Active& a = active[n];
+        radii[n] = at;
+        const double from = std::visit(
+            Overloaded{
+                [&](const Uplift& o) {
+                    return at - uplift_height(o, a.loop, p, at, spacing, warps);
+                },
+                [&](const Displace& o) {
+                    return o.anchor == Anchor::Surface
+                               ? unramped(o.ramp, o.reference_radius, height(o, p, spacing), at)
+                               : at;
+                },
+                [&](const Erode& o) {
+                    return at - erosion(o, a.op, at == r ? p : up * at, spacing);
+                },
+                [&](const Hollow& o) { return at + hollow_depth(o, a.loop.edges, p, at); },
+                [&](const auto&) { return at; },
+            },
+            (*ops_)[a.op]);
+        at = std::max(from, 0.0);
+    }
+    return radii;
+}
+
 FieldSample Evaluator::fold(std::span<const Active> active, std::uint32_t end, const Vec3& p,
                             double spacing) const {
-    FieldSample s;
+    std::size_t count = 0;
+    while (count < active.size() && active[count].op < end) {
+        ++count;
+    }
+    const std::span<const Active> acting = active.first(count);
+    const std::vector<double> radii = acting_radii(acting, p, spacing);
     const double r = dmath::length(p);
-    WarpCache warps;
-    for (const Active& a : active) {
-        if (a.op >= end) {
-            break;
-        }
-        std::visit(Overloaded{
-                       [&](const ShapeOp& o) {
-                           const double d = distance(o.shape, p);
-                           switch (o.combine) {
-                           case Combine::Add:
-                               if (d <= 0.0 || d < s.distance) {
-                                   s.material = o.material;
-                               }
-                               s.distance = smooth_min(s.distance, d, o.blend);
-                               break;
-                           case Combine::Subtract:
-                               s.distance = smooth_max(s.distance, -d, o.blend);
-                               break;
-                           case Combine::Intersect:
-                               s.distance = smooth_max(s.distance, d, o.blend);
-                               break;
-                           }
-                       },
-                       [&](const Displace& o) {
-                           const double scale =
-                               ramp_scale(o.ramp, r - s.distance - o.reference_radius);
-                           if (scale > 0.0) {
-                               s.distance -= scale * height(o, p, spacing);
-                           }
-                       },
-                       [&](const Paint& o) {
-                           if (distance(o.shape, p) <= 0.0) {
-                               s.material = o.material;
-                           }
-                       },
-                       [&](const Uplift& o) {
-                           s.distance -= uplift_height(o, a.loop, p, r, spacing, warps);
-                       },
-                       [&](const SurfacePaint& o) {
-                           if (paints(o, a.loop, p, r, s.distance, spacing)) {
-                               s.material = o.material;
-                           }
-                       },
-                       [&](const Valley& o) {
-                           if (const auto cut = valley_cut(o, a.loop.edges, p, r)) {
-                               s.distance = std::max(s.distance, *cut);
-                           }
-                       },
-                       [&](const Hollow& o) { s.distance += hollow_depth(o, a.loop.edges, p, r); },
-                       [&](const Erode& o) { s.distance -= erosion(o, a.op, p, spacing); },
-                   },
-                   (*ops_)[a.op]);
+    FieldSample s;
+    for (std::size_t n = 0; n < count; ++n) {
+        const double at = radii[n];
+        apply((*ops_)[acting[n].op], acting[n].loop, at == r ? p : p * (at / r), at, spacing, s);
     }
     return s;
 }
@@ -831,15 +1018,19 @@ double Evaluator::erosion(const Erode& o, std::uint32_t op, const Vec3& p, doubl
 
 FieldBound Evaluator::bound() const {
     const double spacing = spacing_;
-    const Box& box = box_;
-    const Interval& radii = sector_.radii;
     FieldBound b{.distance = {.lo = far_away, .hi = far_away}, .material = terrain::material_none};
     for (const Active& a : active_) {
         Interval& f = b.distance;
+        const Interval& radii = a.radii;
+        // Where operations after this one moved the ground, the points it is read at lie in the
+        // region's directions at these radii.
+        const auto shape_distances = [&](const Shape& shape) {
+            return distances(shape, box_, sector_, radii);
+        };
         std::visit(
             Overloaded{
                 [&](const ShapeOp& o) {
-                    const Interval r = distance_range(o.shape, box);
+                    const Interval r = shape_distances(o.shape);
                     const double seam = o.blend * 0.25;
                     switch (o.combine) {
                     case Combine::Add:
@@ -860,28 +1051,18 @@ FieldBound Evaluator::bound() const {
                     }
                 },
                 [&](const Displace& o) {
-                    const Interval h = height_range(o);
-                    f = Interval{.lo = f.lo - h.hi, .hi = f.hi - h.lo};
-                },
-                [&](const Erode& o) {
-                    f = Interval{.lo = f.lo - o.amplitude, .hi = f.hi + o.amplitude};
+                    if (o.anchor != Anchor::Surface) {
+                        const Interval h = height_range(o);
+                        f = Interval{.lo = f.lo - h.hi, .hi = f.hi - h.lo};
+                    }
                 },
                 [&](const Paint& o) {
-                    const Interval r = distance_range(o.shape, box);
+                    const Interval r = shape_distances(o.shape);
                     if (r.hi <= 0.0) {
                         b.material = o.material;
                     } else if (r.lo <= 0.0) {
                         b.material.reset();
                     }
-                },
-                [&](const Uplift& o) {
-                    // Height is height * ease * weight, the ease 1 where settled inside and
-                    // anywhere from 0 to 1 elsewhere.
-                    const Interval w = band_weights(o, radii);
-                    const double lowest_ease = a.loop.settled ? 1.0 : 0.0;
-                    const double x = o.height * lowest_ease * w.lo;
-                    const double y = o.height * w.hi;
-                    f = Interval{.lo = f.lo - std::max(x, y), .hi = f.hi - std::min(x, y)};
                 },
                 [&](const SurfacePaint& o) {
                     paint_bound(o, a.loop.settled, radii, f, spacing, b.material);
@@ -897,14 +1078,10 @@ FieldBound Evaluator::bound() const {
                     const double most = std::min(radii.hi - bed, o.top_radius - radii.lo);
                     f = Interval{.lo = f.lo, .hi = std::max(f.hi, most)};
                 },
-                [&](const Hollow& o) {
-                    double deepest = 0.0;
-                    for (const std::uint32_t e : a.loop.edges) {
-                        deepest =
-                            std::max({deepest, (*o.sections)[e].depth, (*o.sections)[e + 1].depth});
-                    }
-                    f = Interval{.lo = f.lo, .hi = f.hi + deepest};
-                },
+                // Moving the ground moves what is read, never the values there.
+                [](const Uplift&) {},
+                [](const Hollow&) {},
+                [](const Erode&) {},
             },
             (*ops_)[a.op]);
     }
