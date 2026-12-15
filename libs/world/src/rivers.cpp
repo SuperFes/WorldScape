@@ -174,7 +174,11 @@ RiverValleys river_valleys(const RiverGround& ground, const RiverSettings& setti
         const std::size_t m = cells.size();
         const CellId end = cells[m - 1];
         if (std::isnan(bed[end])) {
-            bed[end] = drainage.surface_km[end] * 1000.0;
+            // Rivers wear down to the sea, not below it: where one meets the sea its bed lies a
+            // channel's depth under the water, however deep the sea floor beyond.
+            const double q = drainage.discharge[cells[m - 2]];
+            bed[end] =
+                std::max(drainage.surface_km[end] * 1000.0, -channel_depth * dmath::pow(q, 0.4));
         }
         for (std::size_t i = m - 1; i-- > 0;) {
             const CellId c = cells[i];

@@ -107,8 +107,11 @@ TEST_CASE("rivers cut valleys falling to the sea, deepest through high ground", 
                 ++low;
             }
         }
-        // Rivers end in the sea or on another river, below where they rise.
+        // Rivers end in the sea or on another river, below where they rise, and never cut more
+        // than a channel's depth below the sea, a few metres here, however deep the sea floor
+        // off their mouths.
         REQUIRE(sections.back().bed_radius < sections.front().bed_radius);
+        REQUIRE(sections.back().bed_radius - radius > -10.0);
         // The channel follows the same bed, as wide as the river, its walls climbing past the
         // 10 m detail could raise across it.
         const model::Valley& channel = r.channels[k];
