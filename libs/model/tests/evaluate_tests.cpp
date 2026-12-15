@@ -604,6 +604,85 @@ TEST_CASE("regions refined from a prepared region evaluate exactly like each poi
     }
 }
 
+namespace {
+
+// A point of the sector: a direction within its cone at a distance within its radii.
+Vec3 in_sector(const Sector& s, ws::dmath::Rng& rng) {
+    const Vec3 axis = ws::dmath::normalized(s.axis);
+    const Vec3 random{.x = rng.normal(), .y = rng.normal(), .z = rng.normal()};
+    const Vec3 across = ws::dmath::normalized(random - (axis * ws::dmath::dot(random, axis)));
+    const double angle = 0.999 * s.cone * std::sqrt(rng.uniform(0.0, 1.0));
+    const Vec3 direction = (axis * std::cos(angle)) + (across * std::sin(angle));
+    return ws::dmath::normalized(direction) * rng.uniform(s.radii.lo, s.radii.hi);
+}
+
+} // namespace
+
+TEST_CASE("sectors, columns among them, evaluate exactly like each point", "[model][evaluate]") {
+    const std::vector<Operation> ops{
+        planet(),
+        hills(),
+        plateau(),
+        Uplift{.loop = test::ring({.x = 0.1, .z = 1.0}, 0.03, 7, 35.0),
+               .height = -12.0,
+               .reference_radius = radius,
+               .band = 80.0,
+               .warp = wander()},
+        topsoil(),
+        topsoil(test::ring({.x = 0.12, .y = 0.05, .z = 1.0}, 0.02, 5, 12.0)),
+        gorge(),
+        gorge({.width = 12.0, .floor = 0.0, .rise = 4.0, .bed_from = 1003.0, .bed_to = 996.0}),
+        sandbar()};
+    ws::dmath::Rng rng{29};
+    for (int i = 0; i < 40; ++i) {
+        const Vec3 axis{.x = rng.uniform(-0.15, 0.15), .y = rng.uniform(-0.15, 0.15), .z = 1.0};
+        const double mid = radius + rng.uniform(-40.0, 40.0);
+        const double tall = rng.uniform(0.5, 80.0);
+        const Sector sector{.axis = axis,
+                            .cone = rng.uniform(0.0, 0.05),
+                            .radii = {.lo = mid - tall, .hi = mid + tall}};
+        const Evaluator field(ops, sector);
+        // Narrower in turn: a sector within it, then that sector's column, then a stretch of the
+        // column, the same directions with only the radii narrowed.
+        const Vec3 inner_axis = in_sector(
+            {.axis = axis, .cone = 0.5 * sector.cone, .radii = {.lo = 1.0, .hi = 1.0}}, rng);
+        const Sector inner{.axis = inner_axis,
+                           .cone = 0.5 * sector.cone * rng.uniform(0.0, 1.0),
+                           .radii = {.lo = mid - (0.5 * tall), .hi = mid + tall}};
+        const Sector column{.axis = inner_axis, .cone = 0.0, .radii = inner.radii};
+        const Sector stretch{
+            .axis = inner_axis, .cone = 0.0, .radii = {.lo = mid, .hi = mid + tall}};
+        const Evaluator local = field.within(inner);
+        const Evaluator line = local.within(column);
+        const Evaluator part = line.within(stretch);
+        for (const auto& [region, prepared] :
+             {std::pair{sector, &field}, std::pair{inner, &local}, std::pair{column, &line},
+              std::pair{stretch, &part}}) {
+            const FieldBound b = prepared->bound(1.0);
+            for (int k = 0; k < 25; ++k) {
+                const Vec3 p = in_sector(region, rng);
+                const FieldSample at = (*prepared)(p, 1.0);
+                REQUIRE(at == evaluate(ops, p, 1.0));
+                REQUIRE(at.distance >= b.distance.lo);
+                REQUIRE(at.distance <= b.distance.hi);
+            }
+        }
+    }
+}
+
+TEST_CASE("a column is prepared by its direction, not by the box around it", "[model][evaluate]") {
+    // 12 m outside the plateau's edge, 2 m beyond its easing, a column 80 m tall: a box holding it
+    // reaches several metres sideways, into the easing, but no point of the column does.
+    const std::vector<Operation> ops{planet(), plateau()};
+    const Vec3 d{.x = std::sin(0.112), .z = std::cos(0.112)};
+    const Sector column{
+        .axis = d, .cone = 0.0, .radii = {.lo = radius - 40.0, .hi = radius + 40.0}};
+    const FieldBound b = Evaluator(ops, column).bound(1.0);
+    const FieldBound flat = Evaluator(std::vector<Operation>{planet()}, column).bound(1.0);
+    CHECK(b.distance.lo == flat.distance.lo);
+    CHECK(b.distance.hi == flat.distance.hi);
+}
+
 TEST_CASE("an uplift settled over a region bounds it by exactly its height", "[model][evaluate]") {
     // Well inside the plateau and within its band, the ground is raised by its full height.
     const std::vector<Operation> ops{planet(), plateau()};

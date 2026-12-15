@@ -33,16 +33,30 @@ struct FieldBound {
     std::optional<terrain::MaterialId> material;
 };
 
-// Operations made ready to evaluate many points inside one box, such as a chunk's samples: what
+// The points whose direction from the planet's centre lies within `cone` radians of `axis`, at
+// distances from the centre in `radii`: one direction's column when the cone is zero. Regions
+// across a sphere are judged by direction and height, which a box around a tall column gets badly
+// wrong: it reaches as far sideways as the column is tall.
+struct Sector {
+    Vec3 axis;
+    double cone = 0.0;
+    Interval radii;
+};
+
+// Operations made ready to evaluate many points inside one region, such as a chunk's samples: what
 // each operation needs from the region is worked out once, and operations that cannot change
-// anything there are left out. Gives exactly what evaluate() gives at every point in the box.
+// anything there are left out. Gives exactly what evaluate() gives at every point in the region.
 class Evaluator {
 public:
     Evaluator(std::span<const Operation> ops, const Box& region);
+    // The sector's axis must be nonzero, its cone at least zero, its radii ordered from zero up.
+    Evaluator(std::span<const Operation> ops, const Sector& region);
 
-    // The same operations made ready for a box inside this one's region, reconsidering only what
-    // this region left open: far cheaper than starting from the operations again.
+    // The same operations made ready for a region inside this one's, reconsidering only what this
+    // region left open: far cheaper than starting from the operations again. A sector over the same
+    // directions as this region's keeps everything worked out across the sphere.
     [[nodiscard]] Evaluator within(const Box& part) const;
+    [[nodiscard]] Evaluator within(const Sector& part) const;
 
     [[nodiscard]] FieldSample operator()(const Vec3& p, double spacing) const;
 
@@ -64,10 +78,16 @@ private:
         LoopRegion loop;
     };
 
-    Evaluator(std::shared_ptr<const std::vector<Operation>> ops, const Box& region);
+    Evaluator(std::shared_ptr<const std::vector<Operation>> ops, const Box& box,
+              const Sector& sector);
+    void prepare_all();
+    [[nodiscard]] Evaluator refined(const Box& box, const Sector& sector) const;
 
     std::shared_ptr<const std::vector<Operation>> ops_;
-    Box region_;
+    // The region both ways, each holding the other: the box for shapes, the sector for everything
+    // laid over the sphere.
+    Box box_;
+    Sector sector_;
     std::vector<Active> active_;
 };
 

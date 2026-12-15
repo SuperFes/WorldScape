@@ -2,6 +2,7 @@
 
 #include "overloaded.hpp"
 
+#include <ws/core/assert.hpp>
 #include <ws/dmath/math.hpp>
 #include <ws/dmath/vec3.hpp>
 #include <ws/noise/fractal.hpp>
@@ -94,8 +95,61 @@ Interval radial_range(const Box& box) noexcept {
                                      .z = farthest(box.min.z, box.max.z)})};
 }
 
-Interval band_weights(const Uplift& o, const Box& box) noexcept {
-    const Interval r = radial_range(box);
+// Margin on every cone for rounding in the directions of points in it.
+constexpr double cone_margin = 1e-9;
+
+// The sector holding the box: the cone about the direction of its middle through its farthest
+// corner. A cone under a quarter turn is convex, so holding the corners it holds the box.
+Sector sector_of(const Box& box) noexcept {
+    Sector s{.axis = {.z = 1.0}, .cone = std::numbers::pi, .radii = radial_range(box)};
+    const Vec3 middle = (box.min + box.max) * 0.5;
+    const double out = dmath::length(middle);
+    if (!std::isfinite(out) || !(out > 0.0)) {
+        return s;
+    }
+    s.axis = middle * (1.0 / out);
+    double cone = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        const Vec3 corner{.x = (i & 1) != 0 ? box.max.x : box.min.x,
+                          .y = (i & 2) != 0 ? box.max.y : box.min.y,
+                          .z = (i & 4) != 0 ? box.max.z : box.min.z};
+        if (!(dmath::dot(corner, s.axis) > 0.0)) {
+            return s;
+        }
+        cone = std::max(cone, angle_between(s.axis, corner));
+    }
+    s.cone = cone;
+    return s;
+}
+
+// The box holding the sector. A direction within the cone lies no farther from the axis than the
+// cone's angle, along every coordinate.
+Box box_of(const Sector& s) noexcept {
+    const double reach = std::min(s.cone, 2.0);
+    const auto span = [&](double a) {
+        const double lo = std::max(a - reach, -1.0);
+        const double hi = std::min(a + reach, 1.0);
+        return Interval{.lo = std::min(s.radii.lo * lo, s.radii.hi * lo),
+                        .hi = std::max(s.radii.lo * hi, s.radii.hi * hi)};
+    };
+    const Interval x = span(s.axis.x);
+    const Interval y = span(s.axis.y);
+    const Interval z = span(s.axis.z);
+    return Box{.min = {.x = x.lo, .y = y.lo, .z = z.lo}, .max = {.x = x.hi, .y = y.hi, .z = z.hi}};
+}
+
+Sector checked(const Sector& s) {
+    const double out = dmath::length(s.axis);
+    WS_ASSERT(std::isfinite(out), "a sector needs a direction");
+    WS_ASSERT(out > 0.0, "a sector needs a direction");
+    WS_ASSERT(s.cone >= 0.0, "a sector's cone is at least zero");
+    WS_ASSERT(s.radii.lo >= 0.0, "a sector's radii are at least zero");
+    WS_ASSERT(s.radii.lo <= s.radii.hi, "a sector's radii are ordered");
+    return Sector{
+        .axis = s.axis * (1.0 / out), .cone = std::min(s.cone, std::numbers::pi), .radii = s.radii};
+}
+
+Interval band_weights(const Uplift& o, const Interval& r) noexcept {
     const double below = std::abs(r.lo - o.reference_radius);
     const double above = std::abs(r.hi - o.reference_radius);
     const double nearest =
@@ -103,19 +157,18 @@ Interval band_weights(const Uplift& o, const Box& box) noexcept {
     return {.lo = band_weight_at(o, std::max(below, above)), .hi = band_weight_at(o, nearest)};
 }
 
-// Whether the paint's band holds any of the box.
-bool in_band(const SurfacePaint& o, const Box& box) noexcept {
-    const Interval r = radial_range(box);
+// Whether the paint's band holds any of these radii.
+bool in_band(const SurfacePaint& o, const Interval& r) noexcept {
     return r.hi >= o.reference_radius - o.band && r.lo <= o.reference_radius + o.band;
 }
 
-// Whether the operation can act anywhere in the box, judged by its radial band alone.
-bool reaches_box(const Operation& op, const Box& box) noexcept {
+// Whether the operation can act anywhere at these radii, judged by its radial band alone.
+bool reaches(const Operation& op, const Interval& radii) noexcept {
     if (const auto* u = std::get_if<Uplift>(&op)) {
-        return band_weights(*u, box).hi > 0.0;
+        return band_weights(*u, radii).hi > 0.0;
     }
     if (const auto* p = std::get_if<SurfacePaint>(&op)) {
-        return in_band(*p, box);
+        return in_band(*p, radii);
     }
     return true;
 }
@@ -145,17 +198,6 @@ std::optional<LoopView> loop_view(const Operation& op) noexcept {
     return std::nullopt;
 }
 
-// Angular radius of the cone from the planet's centre holding the box, pi when it holds the
-// centre, with a margin for rounding.
-double cone_angle(const Box& box, const Vec3& centre) noexcept {
-    const double half = 0.5 * dmath::length(box.max - box.min);
-    const double out = dmath::length(centre);
-    if (!(out > half) || !std::isfinite(half)) {
-        return std::numbers::pi;
-    }
-    return dmath::atan2(half, std::sqrt((out * out) - (half * half))) + 1e-9;
-}
-
 enum class Prepared : std::uint8_t { Outside, Inside, Easing };
 
 struct Preparation {
@@ -165,7 +207,7 @@ struct Preparation {
 
 // How an operation acts across its loop over the region, looking only at `among` when given:
 // edges which include, for every point of the region, the one nearest it.
-Preparation prepare(const LoopView& o, const Box& region,
+Preparation prepare(const LoopView& o, const Sector& region,
                     std::optional<std::span<const std::uint32_t>> among) {
     const SurfaceLoop& loop = *o.loop;
     const auto each_edge = [&](auto&& visit) {
@@ -179,15 +221,14 @@ Preparation prepare(const LoopView& o, const Box& region,
             }
         }
     };
-    const Vec3 middle = (region.min + region.max) * 0.5;
     // Every point of the region, once warped, lies within the cone widened by the warp.
-    const double cone = std::min(cone_angle(region, middle) + o.warp, std::numbers::pi);
+    const double cone = std::min(region.cone + cone_margin + o.warp, std::numbers::pi);
     Preparation out;
     if (cone >= std::numbers::pi) {
         each_edge([&](std::uint32_t e) { out.edges.push_back(e); });
         return out;
     }
-    const Vec3 axis = dmath::normalized(middle);
+    const Vec3& axis = region.axis;
     const SurfaceLoop::Nearest from_axis = among ? loop.nearest(axis, *among) : loop.nearest(axis);
     // No point in the cone is farther than gap + cone from the loop, so its nearest edge lies
     // within gap + 2 cone of the axis.
@@ -230,13 +271,12 @@ std::optional<CourseView> course_of(const Operation& op) noexcept {
 
 // The edges of a course whose width can reach some point of the region, among `among` when given:
 // none when an operation along it leaves the region alone.
-std::vector<std::uint32_t> prepare_course(const CourseView& o, const Box& region,
+std::vector<std::uint32_t> prepare_course(const CourseView& o, const Sector& region,
                                           std::optional<std::span<const std::uint32_t>> among) {
     const SurfacePath& course = *o.path;
     std::vector<std::uint32_t> edges;
-    const Vec3 middle = (region.min + region.max) * 0.5;
-    const double cone = cone_angle(region, middle);
-    const Vec3 axis = cone >= std::numbers::pi ? Vec3{} : dmath::normalized(middle);
+    const double cone = std::min(region.cone + cone_margin, std::numbers::pi);
+    const Vec3& axis = region.axis;
     const auto visit = [&](std::uint32_t e) {
         if (cone < std::numbers::pi) {
             const auto vertices = course.vertices();
@@ -366,13 +406,12 @@ double paint_floor(const SurfacePaint& o, double spacing) noexcept {
 
 // What the paint leaves of a region's material, given the field so far: its own where it covers
 // all of the region, unchanged where it reaches none of it, and no single material otherwise.
-void paint_bound(const SurfacePaint& o, bool settled, const Box& box, const Interval& field,
+void paint_bound(const SurfacePaint& o, bool settled, const Interval& r, const Interval& field,
                  double spacing, std::optional<terrain::MaterialId>& material) {
     const double floor = paint_floor(o, spacing);
     if (field.hi < floor) {
         return;
     }
-    const Interval r = radial_range(box);
     const bool in_band_whole =
         r.lo >= o.reference_radius - o.band && r.hi <= o.reference_radius + o.band;
     if (settled && in_band_whole && field.lo >= floor) {
@@ -411,16 +450,31 @@ FieldSample evaluate(std::span<const Operation> ops, const Vec3& p, double spaci
 }
 
 Evaluator::Evaluator(std::span<const Operation> ops, const Box& region)
-    : Evaluator(std::make_shared<const std::vector<Operation>>(ops.begin(), ops.end()), region) {
+    : Evaluator(std::make_shared<const std::vector<Operation>>(ops.begin(), ops.end()), region,
+                sector_of(region)) {
+    prepare_all();
+}
+
+Evaluator::Evaluator(std::span<const Operation> ops, const Sector& region)
+    : Evaluator(std::make_shared<const std::vector<Operation>>(ops.begin(), ops.end()),
+                box_of(checked(region)), checked(region)) {
+    prepare_all();
+}
+
+Evaluator::Evaluator(std::shared_ptr<const std::vector<Operation>> ops, const Box& box,
+                     const Sector& sector)
+    : ops_(std::move(ops)), box_(box), sector_(sector) {}
+
+void Evaluator::prepare_all() {
     active_.reserve(ops_->size());
     for (std::size_t i = 0; i < ops_->size(); ++i) {
         const auto index = static_cast<std::uint32_t>(i);
         const Operation& op = (*ops_)[i];
-        if (!reaches_box(op, region)) {
+        if (!reaches(op, sector_.radii)) {
             continue;
         }
         if (const auto course = course_of(op)) {
-            auto edges = prepare_course(*course, region, std::nullopt);
+            auto edges = prepare_course(*course, sector_, std::nullopt);
             if (!edges.empty()) {
                 active_.push_back(
                     {.op = index, .loop = {.settled = false, .edges = std::move(edges)}});
@@ -432,7 +486,7 @@ Evaluator::Evaluator(std::span<const Operation> ops, const Box& region)
             active_.push_back({.op = index, .loop = {.settled = true, .edges = {}}});
             continue;
         }
-        Preparation p = prepare(*view, region, std::nullopt);
+        Preparation p = prepare(*view, sector_, std::nullopt);
         if (p.kind != Prepared::Outside) {
             active_.push_back(
                 {.op = index,
@@ -441,19 +495,31 @@ Evaluator::Evaluator(std::span<const Operation> ops, const Box& region)
     }
 }
 
-Evaluator::Evaluator(std::shared_ptr<const std::vector<Operation>> ops, const Box& region)
-    : ops_(std::move(ops)), region_(region) {}
-
 Evaluator Evaluator::within(const Box& part) const {
-    Evaluator out{ops_, part};
+    return refined(part, sector_of(part));
+}
+
+Evaluator Evaluator::within(const Sector& part) const {
+    const Sector s = checked(part);
+    return refined(box_of(s), s);
+}
+
+Evaluator Evaluator::refined(const Box& box, const Sector& sector) const {
+    Evaluator out{ops_, box, sector};
     out.active_.reserve(active_.size());
+    // Over the same directions, only the radii have narrowed.
+    const bool same_directions = sector.axis == sector_.axis && sector.cone == sector_.cone;
     for (const Active& a : active_) {
         const Operation& op = (*ops_)[a.op];
-        if (!reaches_box(op, part)) {
+        if (!reaches(op, sector.radii)) {
+            continue;
+        }
+        if (same_directions) {
+            out.active_.push_back(a);
             continue;
         }
         if (const auto course = course_of(op)) {
-            auto edges = prepare_course(*course, part, std::span{a.loop.edges});
+            auto edges = prepare_course(*course, sector, std::span{a.loop.edges});
             if (!edges.empty()) {
                 out.active_.push_back(
                     {.op = a.op, .loop = {.settled = false, .edges = std::move(edges)}});
@@ -465,7 +531,7 @@ Evaluator Evaluator::within(const Box& part) const {
             out.active_.push_back(a);
             continue;
         }
-        Preparation p = prepare(*view, part, std::span{a.loop.edges});
+        Preparation p = prepare(*view, sector, std::span{a.loop.edges});
         if (p.kind != Prepared::Outside) {
             out.active_.push_back(
                 {.op = a.op,
@@ -530,7 +596,8 @@ FieldSample Evaluator::operator()(const Vec3& p, double spacing) const {
 }
 
 FieldBound Evaluator::bound(double spacing) const {
-    const Box& box = region_;
+    const Box& box = box_;
+    const Interval& radii = sector_.radii;
     FieldBound b{.distance = {.lo = far_away, .hi = far_away}, .material = terrain::material_none};
     for (const Active& a : active_) {
         Interval& f = b.distance;
@@ -572,14 +639,14 @@ FieldBound Evaluator::bound(double spacing) const {
                 [&](const Uplift& o) {
                     // Height is height * ease * weight, the ease 1 where settled inside and
                     // anywhere from 0 to 1 elsewhere.
-                    const Interval w = band_weights(o, box);
+                    const Interval w = band_weights(o, radii);
                     const double lowest_ease = a.loop.settled ? 1.0 : 0.0;
                     const double x = o.height * lowest_ease * w.lo;
                     const double y = o.height * w.hi;
                     f = Interval{.lo = f.lo - std::max(x, y), .hi = f.hi - std::min(x, y)};
                 },
                 [&](const SurfacePaint& o) {
-                    paint_bound(o, a.loop.settled, box, f, spacing, b.material);
+                    paint_bound(o, a.loop.settled, radii, f, spacing, b.material);
                 },
                 [&](const Valley& o) {
                     // Cut or not, nothing is ever nearer the surface than its distance below the
@@ -589,8 +656,7 @@ FieldBound Evaluator::bound(double spacing) const {
                         bed = std::min(
                             {bed, (*o.sections)[e].bed_radius, (*o.sections)[e + 1].bed_radius});
                     }
-                    const Interval r = radial_range(box);
-                    const double most = std::min(r.hi - bed, o.top_radius - r.lo);
+                    const double most = std::min(radii.hi - bed, o.top_radius - radii.lo);
                     f = Interval{.lo = f.lo, .hi = std::max(f.hi, most)};
                 },
             },
@@ -608,8 +674,9 @@ double reach_within(const Operation& op, const Box& box) {
     if (uplift == nullptr) {
         return reach(op);
     }
-    const double weight = band_weights(*uplift, box).hi;
-    if (weight == 0.0 || prepare(*loop_view(op), box, std::nullopt).kind == Prepared::Outside) {
+    const double weight = band_weights(*uplift, radial_range(box)).hi;
+    if (weight == 0.0 ||
+        prepare(*loop_view(op), sector_of(box), std::nullopt).kind == Prepared::Outside) {
         return 0.0;
     }
     return std::abs(uplift->height) * weight;

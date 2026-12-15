@@ -1,11 +1,14 @@
 #include <ws/model/ground.hpp>
 
 #include <ws/core/assert.hpp>
+#include <ws/dmath/math.hpp>
 #include <ws/model/evaluate.hpp>
+#include <ws/model/surface_loop.hpp>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <numbers>
 #include <utility>
 #include <vector>
 
@@ -17,32 +20,35 @@ namespace {
 constexpr std::size_t leaf_directions = 8;
 constexpr int narrowing_steps = 64;
 
-Box segment_box(const Vec3& d, const Interval& radii) {
-    const Vec3 a = d * radii.lo;
-    const Vec3 b = d * radii.hi;
-    return Box{.min = {.x = std::min(a.x, b.x), .y = std::min(a.y, b.y), .z = std::min(a.z, b.z)},
-               .max = {.x = std::max(a.x, b.x), .y = std::max(a.y, b.y), .z = std::max(a.z, b.z)}};
+// The sector holding the directions at these radii: the cone about their mean through the one
+// farthest from it.
+Sector enclosing(std::span<const Vec3> directions, std::span<const std::uint32_t> which,
+                 const Interval& radii) {
+    Vec3 sum;
+    for (const std::uint32_t i : which) {
+        sum = sum + dmath::normalized(directions[i]);
+    }
+    Sector s{.axis = {.z = 1.0}, .cone = std::numbers::pi, .radii = radii};
+    const double out = dmath::length(sum);
+    if (!(out > 0.0)) {
+        return s;
+    }
+    s.axis = sum * (1.0 / out);
+    double cone = 0.0;
+    for (const std::uint32_t i : which) {
+        cone = std::max(cone, angle_between(s.axis, directions[i]));
+    }
+    s.cone = cone;
+    return s;
 }
 
-Box enclosing(std::span<const Vec3> directions, std::span<const std::uint32_t> which,
-              const Interval& radii) {
-    Box box = segment_box(directions[which.front()], radii);
-    for (const std::uint32_t i : which) {
-        const Box b = segment_box(directions[i], radii);
-        box.min = {.x = std::min(box.min.x, b.min.x),
-                   .y = std::min(box.min.y, b.min.y),
-                   .z = std::min(box.min.z, b.min.z)};
-        box.max = {.x = std::max(box.max.x, b.max.x),
-                   .y = std::max(box.max.y, b.max.y),
-                   .z = std::max(box.max.z, b.max.z)};
-    }
-    return box;
+Sector column(const Vec3& d, const Interval& radii) {
+    return Sector{.axis = d, .cone = 0.0, .radii = radii};
 }
 
 // The topmost of the radii hi, hi - spacing, ... down to lo that is solid, narrowed to rounding
-// against the one above it. Stretches of the segment are halved and those the field's bound shows
-// open throughout are passed over, each prepared for its own stretch alone: a whole segment's box
-// spans far more of the sphere than the direction does.
+// against the one above it. Stretches of the column are halved and those the field's bound shows
+// open throughout are passed over, each prepared for its own stretch alone.
 std::optional<double> march(const Evaluator& field, const Vec3& d, const Interval& radii,
                             double spacing) {
     if (field(d * radii.hi, spacing).distance <= 0.0) {
@@ -62,10 +68,10 @@ std::optional<double> march(const Evaluator& field, const Vec3& d, const Interva
         std::int64_t last = 0;
     };
     const auto stretch = [&](const Evaluator& parent, std::int64_t first, std::int64_t last) {
-        return Stretch{
-            .field = parent.within(segment_box(d, {.lo = radius(last), .hi = radius(first - 1)})),
-            .first = first,
-            .last = last};
+        return Stretch{.field =
+                           parent.within(column(d, {.lo = radius(last), .hi = radius(first - 1)})),
+                       .first = first,
+                       .last = last};
     };
     std::vector<Stretch> pending;
     if (steps >= 1) {
@@ -129,14 +135,20 @@ std::vector<std::optional<double>> ground_radii(std::span<const Operation> ops,
         pending.pop_back();
         if (node.which.size() <= leaf_directions) {
             for (const std::uint32_t i : node.which) {
-                const Evaluator local = node.field.within(segment_box(directions[i], radii));
+                const Evaluator local = node.field.within(column(directions[i], radii));
                 out[i] = march(local, directions[i], radii, spacing);
             }
             continue;
         }
         // Halve along the widest axis of the directions' box.
-        const Box box = enclosing(directions, node.which, radii);
-        const Vec3 size = box.max - box.min;
+        Vec3 lo = directions[node.which.front()];
+        Vec3 hi = lo;
+        for (const std::uint32_t i : node.which) {
+            const Vec3& d = directions[i];
+            lo = {.x = std::min(lo.x, d.x), .y = std::min(lo.y, d.y), .z = std::min(lo.z, d.z)};
+            hi = {.x = std::max(hi.x, d.x), .y = std::max(hi.y, d.y), .z = std::max(hi.z, d.z)};
+        }
+        const Vec3 size = hi - lo;
         const auto coordinate = [&](std::uint32_t i) {
             const Vec3& d = directions[i];
             if (size.x >= size.y && size.x >= size.z) {
