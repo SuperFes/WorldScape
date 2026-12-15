@@ -30,9 +30,11 @@ struct ErosionGround {
     dmath::Vec3 up;
     // Uphill rise per unit run, perpendicular to `up`.
     dmath::Vec3 slope;
-    // What gullies give way to where they fade: -1 creases on valley floors, 1 crests on peaks.
+    // What gullies give way to where they fade, from -1 creases to 1 crests; 0 is the slope's
+    // mean level.
     double crest = 0.0;
-    // The slope at which gullies fully form; gentler ground wears less, flat ground not at all.
+    // The slope at which gullies fully form; gentler ground wears less in proportion, flat ground
+    // not at all.
     double full_slope = 1.0;
 };
 

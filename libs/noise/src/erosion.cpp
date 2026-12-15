@@ -22,8 +22,12 @@ constexpr double reach = 1.25;
 // disagree, fade with their strength. About half the weight a point gathers on average.
 constexpr double full_strength = 0.625;
 
-// Gully slopes turn later octaves as strongly as the ground's own slope does.
-constexpr double steering = 1.0;
+// How strongly gully slopes turn later octaves against the ground's own slope: weak enough that
+// smaller gullies join larger ones at sharp angles rather than crossing them.
+constexpr double steering = 0.35;
+// Within this much of a stripe's middle a gully's slope steers in proportion, so later octaves
+// turn smoothly across it.
+constexpr double sure_side = 0.3;
 // Below this much steering the stripes' direction is unsure, so they fade out.
 constexpr double sure_steering = 0.25;
 
@@ -41,11 +45,8 @@ double smoothstep(double t) noexcept {
     return u * u * (3.0 - (2.0 * u));
 }
 
-double sign(double v) noexcept {
-    if (v == 0.0) {
-        return 0.0;
-    }
-    return std::copysign(1.0, v);
+double soft_sign(double v) noexcept {
+    return std::clamp(v / sure_side, -1.0, 1.0);
 }
 
 double unit_bits(std::uint64_t bits, int shift) noexcept {
@@ -96,7 +97,7 @@ Stripes phacelle(std::uint64_t seed, const Vec3& p, const Vec3& across) noexcept
 double erosion(std::uint64_t seed, const Fractal& fractal, const ErosionGround& g, double cutoff) {
     detail::check(fractal);
     const double steepness = dmath::length(g.slope);
-    double mask = ease_out(steepness / g.full_slope);
+    double mask = saturate(steepness / g.full_slope);
     if (mask == 0.0) {
         return 0.0;
     }
@@ -118,10 +119,10 @@ double erosion(std::uint64_t seed, const Fractal& fractal, const ErosionGround& 
             const double cosine = s.cosine * sure;
             const double sine = s.sine * sure;
             fade += (cosine - fade) * mask * weight;
-            // Straight gullies: steering by the sine's sign alone keeps later octaves from
-            // curling round the ends of each stripe.
+            // Straight gullies: steering by little more than the sine's sign keeps later octaves
+            // from curling round the ends of each stripe.
             const double strength = std::sqrt((cosine * cosine) + (sine * sine));
-            steer = steer - (across * (sign(sine) * strength * turn * weight));
+            steer = steer - (across * (soft_sign(sine) * strength * turn * weight));
             // Ridges and creases are done; only the open slopes between wear further. Masking
             // whatever the weight keeps the turn above from jumping where the sine changes sign.
             mask = ease_out(mask) * ease_out(std::fabs(sine));
