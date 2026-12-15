@@ -79,6 +79,14 @@ SurfacePaint topsoil(std::shared_ptr<const SurfaceLoop> loop = test::ring({.z = 
                         .octaves = 6};
 }
 
+// A hollow 3 m deep beside the gorge, bending once.
+Hollow pond(const test::HollowShape& shape = {}) {
+    return test::hollow({{.x = -0.05, .y = 0.08, .z = 1.0},
+                         {.x = 0.02, .y = 0.1, .z = 1.0},
+                         {.x = 0.08, .y = 0.06, .z = 1.0}},
+                        shape);
+}
+
 // Sand 2 m deep along the gorge's course, fraying out up to 8 m either side.
 SurfacePaint sandbar() {
     SurfacePaint p = topsoil(nullptr);
@@ -524,6 +532,39 @@ TEST_CASE("valleys cut nothing above their top", "[model][evaluate]") {
     CHECK(evaluate(ops, Vec3{.z = 997.0}, 0.0).distance < 0.0);
 }
 
+TEST_CASE("hollows sink whatever ground lies beneath them", "[model][evaluate]") {
+    const Hollow h = test::hollow({{.x = -0.1, .z = 1.0}, {.x = 0.1, .z = 1.0}}, {});
+    const std::vector<Operation> flat{planet()};
+    const std::vector<Operation> sunk{planet(), h};
+    // Ground height above `across` metres off the course at its middle.
+    const auto ground = [&](double across) {
+        const Vec3 p = at_radius({.y = ws::dmath::sin(across / radius), .z = 1.0}, radius);
+        return radius - evaluate(sunk, p, 0.0).distance;
+    };
+    CHECK(ground(0.0) == Approx(997.0));
+    CHECK(ground(3.0) == Approx(997.0));
+    // Midway up the walls, which climb from 4 m to 20 m off the course.
+    CHECK(ground(12.0) == Approx(998.5));
+    CHECK(ground(25.0) == Approx(1000.0));
+    // Over rolling hills it sinks the hills as they are, by just as much.
+    const std::vector<Operation> hilly{planet(), hills()};
+    const std::vector<Operation> hilly_sunk{planet(), hills(), h};
+    ws::dmath::Rng rng{23};
+    for (int i = 0; i < 100; ++i) {
+        const Vec3 p = at_radius({.x = rng.uniform(-0.09, 0.09), .y = rng.uniform(-3.0, 3.0) / radius,
+                                  .z = 1.0},
+                                 radius + rng.uniform(-20.0, 20.0));
+        REQUIRE(evaluate(hilly_sunk, p, 0.0).distance - evaluate(hilly, p, 0.0).distance ==
+                Approx(3.0));
+    }
+    // Nothing past its band.
+    const Vec3 deep{.z = radius - 150.0};
+    CHECK(evaluate(sunk, deep, 0.0) == evaluate(flat, deep, 0.0));
+    // Nor beyond the rounded tips of its course.
+    const Vec3 past = at_radius({.x = 0.1 + (30.0 / radius), .z = 1.0}, radius);
+    CHECK(evaluate(sunk, past, 0.0) == evaluate(flat, past, 0.0));
+}
+
 TEST_CASE("a prepared region evaluates exactly like each point", "[model][evaluate]") {
     const std::vector<Operation> ops{
         planet(),
@@ -538,7 +579,9 @@ TEST_CASE("a prepared region evaluates exactly like each point", "[model][evalua
         topsoil(test::ring({.x = 0.12, .y = 0.05, .z = 1.0}, 0.02, 5, 12.0)),
         gorge(),
         gorge({.width = 12.0, .floor = 0.0, .rise = 4.0, .bed_from = 1003.0, .bed_to = 996.0}),
-        sandbar()};
+        sandbar(),
+        pond(),
+        pond({.width = 6.0, .floor = 0.0, .depth = 1.5, .band = 20.0})};
     ws::dmath::Rng rng{19};
     for (int i = 0; i < 60; ++i) {
         const Vec3 c =
@@ -570,7 +613,9 @@ TEST_CASE("regions refined from a prepared region evaluate exactly like each poi
         topsoil(test::ring({.x = 0.12, .y = 0.05, .z = 1.0}, 0.02, 5, 12.0)),
         gorge(),
         gorge({.width = 12.0, .floor = 0.0, .rise = 4.0, .bed_from = 1003.0, .bed_to = 996.0}),
-        sandbar()};
+        sandbar(),
+        pond(),
+        pond({.width = 6.0, .floor = 0.0, .depth = 1.5, .band = 20.0})};
     ws::dmath::Rng rng{23};
     for (int i = 0; i < 40; ++i) {
         const Vec3 c =
@@ -632,7 +677,9 @@ TEST_CASE("sectors, columns among them, evaluate exactly like each point", "[mod
         topsoil(test::ring({.x = 0.12, .y = 0.05, .z = 1.0}, 0.02, 5, 12.0)),
         gorge(),
         gorge({.width = 12.0, .floor = 0.0, .rise = 4.0, .bed_from = 1003.0, .bed_to = 996.0}),
-        sandbar()};
+        sandbar(),
+        pond(),
+        pond({.width = 6.0, .floor = 0.0, .depth = 1.5, .band = 20.0})};
     ws::dmath::Rng rng{29};
     for (int i = 0; i < 40; ++i) {
         const Vec3 axis{.x = rng.uniform(-0.15, 0.15), .y = rng.uniform(-0.15, 0.15), .z = 1.0};
@@ -746,6 +793,8 @@ TEST_CASE("bounds contain every evaluation in the box", "[model][evaluate]") {
         gorge(),
         gorge({.width = 50.0, .floor = 10.0, .rise = 2.0, .top_radius = 1001.0}),
         sandbar(),
+        pond(),
+        pond({.width = 6.0, .floor = 0.0, .depth = 1.5, .band = 20.0}),
     };
     ws::dmath::Rng rng{33};
     int certain = 0;
@@ -901,6 +950,79 @@ TEST_CASE("operations are checked and know their reach", "[model][operation]") {
     CHECK(valley_box.max.x == Approx(1050.0 * ws::dmath::sin(0.12 + 0.03)).margin(1.0));
 }
 
+TEST_CASE("hollows are checked and know their reach", "[model][operation]") {
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    CHECK(is_valid(pond()));
+    CHECK(reach(pond()) == 3.0);
+    // Hollows need a section per vertex, floors inside their width, no negative depth, and a
+    // band.
+    Hollow short_hollow = pond();
+    short_hollow.sections = std::make_shared<const std::vector<HollowSection>>(
+        short_hollow.sections->begin(), short_hollow.sections->end() - 1);
+    CHECK_FALSE(is_valid(short_hollow));
+    CHECK_FALSE(is_valid(pond({.floor = 20.0})));
+    CHECK_FALSE(is_valid(pond({.depth = -1.0})));
+    CHECK_FALSE(is_valid(pond({.depth = nan})));
+    CHECK_FALSE(is_valid(pond({.band = 0.0})));
+    Hollow no_hollow_course = pond();
+    no_hollow_course.course = nullptr;
+    CHECK_FALSE(is_valid(no_hollow_course));
+    // A hollow acts within its band, within its width of the course.
+    const Box hollow_box = influence(pond());
+    CHECK(hollow_box.max.z == Approx(1100.0));
+    CHECK(hollow_box.min.z > 850.0);
+    CHECK(hollow_box.max.y > 1100.0 * ws::dmath::sin(0.1));
+    CHECK(hollow_box.max.y < 0.5 * 1100.0);
+}
+
+namespace {
+
+// One of each kind of operation acting about `centre`, `r` metres across, blended over `blend`,
+// chosen by `i`.
+Operation sample_op(int i, const Vec3& centre, double r, double blend) {
+    const double cz = centre.z;
+    const auto combine = (i % 2 == 0) ? Combine::Add : Combine::Subtract;
+    const auto loop = test::ring(centre, r / radius, 5 + (i % 7), blend + 1.0);
+    Operation op = ShapeOp{.shape = Sphere{.centre = centre, .radius = r},
+                           .combine = combine,
+                           .blend = blend,
+                           .material = soil};
+    if (i % 5 == 4) {
+        op = SurfacePaint{.loop = loop,
+                          .material = ore,
+                          .depth = r,
+                          .reference_radius = radius,
+                          .band = 2.0 * r,
+                          .seed = 4,
+                          .wavelength = 3.0,
+                          .octaves = 4};
+    } else if (i % 11 == 10) {
+        op = test::hollow({centre + Vec3{.x = -r, .y = r}, centre, centre + Vec3{.x = r}},
+                          {.width = blend + 1.0,
+                           .floor = 0.5 * blend,
+                           .depth = r,
+                           .reference_radius = radius,
+                           .band = 2.0 * r});
+    } else if (i % 7 == 6) {
+        op = test::valley({centre + Vec3{.x = -r, .y = r}, centre, centre + Vec3{.x = r}},
+                          {.width = blend + 1.0,
+                           .floor = 0.5 * blend,
+                           .rise = r,
+                           .bed_from = cz - r,
+                           .bed_to = cz - (2.0 * r),
+                           .top_radius = cz + r});
+    } else if (i % 3 == 2) {
+        op = Uplift{.loop = loop,
+                    .height = (i % 2 == 0) ? r : -r,
+                    .reference_radius = radius,
+                    .band = 2.0 * r,
+                    .warp = i % 4 == 2 ? wander() : Warp{}};
+    }
+    return op;
+}
+
+} // namespace
+
 TEST_CASE("outside its influence an operation changes only far distances", "[model][operation]") {
     ws::dmath::Rng rng{55};
     for (int i = 0; i < 100; ++i) {
@@ -909,37 +1031,7 @@ TEST_CASE("outside its influence an operation changes only far distances", "[mod
         const double cz = rng.uniform(950.0, 1050.0);
         const double r = rng.uniform(1.0, 30.0);
         const double blend = rng.uniform(0.0, 20.0);
-        const auto combine = (i % 2 == 0) ? Combine::Add : Combine::Subtract;
-        const Vec3 centre{.x = cx, .y = cy, .z = cz};
-        const auto loop = test::ring(centre, r / radius, 5 + (i % 7), blend + 1.0);
-        Operation op = ShapeOp{.shape = Sphere{.centre = centre, .radius = r},
-                               .combine = combine,
-                               .blend = blend,
-                               .material = soil};
-        if (i % 5 == 4) {
-            op = SurfacePaint{.loop = loop,
-                              .material = ore,
-                              .depth = r,
-                              .reference_radius = radius,
-                              .band = 2.0 * r,
-                              .seed = 4,
-                              .wavelength = 3.0,
-                              .octaves = 4};
-        } else if (i % 7 == 6) {
-            op = test::valley({centre + Vec3{.x = -r, .y = r}, centre, centre + Vec3{.x = r}},
-                              {.width = blend + 1.0,
-                               .floor = 0.5 * blend,
-                               .rise = r,
-                               .bed_from = cz - r,
-                               .bed_to = cz - (2.0 * r),
-                               .top_radius = cz + r});
-        } else if (i % 3 == 2) {
-            op = Uplift{.loop = loop,
-                        .height = (i % 2 == 0) ? r : -r,
-                        .reference_radius = radius,
-                        .band = 2.0 * r,
-                        .warp = i % 4 == 2 ? wander() : Warp{}};
-        }
+        const Operation op = sample_op(i, Vec3{.x = cx, .y = cy, .z = cz}, r, blend);
         const Box reach = influence(op);
         const std::vector<Operation> before{planet(), hills()};
         const std::vector<Operation> after{planet(), hills(), op};

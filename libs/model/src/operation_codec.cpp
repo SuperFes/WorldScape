@@ -202,6 +202,20 @@ OperationKind write_body(ByteWriter& w, const Operation& op) {
                               }
                               return OperationKind::Valley;
                           },
+                          [&](const Hollow& o) {
+                              write_f64(w, o.reference_radius);
+                              write_f64(w, o.band);
+                              const auto vertices = o.course->vertices();
+                              w.write(static_cast<std::uint32_t>(vertices.size()));
+                              for (std::size_t i = 0; i < vertices.size(); ++i) {
+                                  const HollowSection& s = (*o.sections)[i];
+                                  write_vec(w, vertices[i].direction);
+                                  write_f64(w, vertices[i].width);
+                                  write_f64(w, s.depth);
+                                  write_f64(w, s.floor);
+                              }
+                              return OperationKind::Hollow;
+                          },
                       },
                       op);
 }
@@ -344,6 +358,40 @@ Result<Valley> decode_valley(Reader& r) {
     return o;
 }
 
+// The vertex count is checked against the bytes left before anything is allocated for them.
+Result<Hollow> decode_hollow(Reader& r) {
+    constexpr std::size_t vertex_bytes = 6 * sizeof(std::uint64_t);
+    Hollow o;
+    o.reference_radius = r.f64();
+    o.band = r.f64();
+    const auto count = r.read<std::uint32_t>();
+    if (auto read = r.finish(); !read && read.error().code == ErrorCode::Parse) {
+        return std::unexpected{std::move(read.error())};
+    }
+    if (count > r.remaining() / vertex_bytes) {
+        return make_error(ErrorCode::Parse, "hollow course is cut short");
+    }
+    std::vector<SurfacePath::Vertex> vertices;
+    std::vector<HollowSection> sections;
+    vertices.reserve(count);
+    sections.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const Vec3 direction = r.vec();
+        const double width = r.f64();
+        vertices.push_back({.direction = direction, .width = width});
+        const double depth = r.f64();
+        sections.push_back({.depth = depth, .floor = r.f64()});
+    }
+    auto course = SurfacePath::create(std::move(vertices));
+    if (!course) {
+        return make_error(ErrorCode::Corrupt,
+                          std::format("hollow course is not valid: {}", course.error().message));
+    }
+    o.course = std::make_shared<const SurfacePath>(std::move(*course));
+    o.sections = std::make_shared<const std::vector<HollowSection>>(std::move(sections));
+    return o;
+}
+
 } // namespace
 
 Result<EncodedOperation> encode(const Operation& op) {
@@ -424,6 +472,14 @@ Result<Operation> decode(std::uint16_t kind, std::span<const std::byte> payload)
             return std::unexpected{std::move(valley.error())};
         }
         op = std::move(*valley);
+        break;
+    }
+    case OperationKind::Hollow: {
+        auto hollow = decode_hollow(r);
+        if (!hollow) {
+            return std::unexpected{std::move(hollow.error())};
+        }
+        op = std::move(*hollow);
         break;
     }
     default:

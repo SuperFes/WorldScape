@@ -25,6 +25,8 @@ namespace ws::model {
 //             the same for the course
 //   Valley:   version, f64 reference radius, top radius, u32 vertex count, then per vertex f64
 //             direction xyz, width, bed radius, floor, rise
+//   Hollow:   version, f64 reference radius, band, u32 vertex count, then per vertex f64
+//             direction xyz, width, depth, floor
 //
 // Doubles are written as their IEEE bits, so a decoded operation is the one encoded, bit for bit.
 enum class OperationKind : std::uint8_t {
@@ -34,6 +36,7 @@ enum class OperationKind : std::uint8_t {
     Uplift = 4,
     SurfacePaint = 5,
     Valley = 6,
+    Hollow = 7,
 };
 
 inline constexpr std::uint8_t operation_format_version = 4;

@@ -198,7 +198,36 @@ struct Valley {
     }
 };
 
-using Operation = std::variant<ShapeOp, Displace, Paint, Uplift, SurfacePaint, Valley>;
+// A hollow's cross-section where its course passes a vertex.
+struct HollowSection {
+    // How far the surface sinks across the floor.
+    double depth = 0.0;
+    // Half the width of the floor, in metres along the reference sphere.
+    double floor = 0.0;
+    friend bool operator==(const HollowSection&, const HollowSection&) = default;
+};
+// Presses a hollow into whatever surface lies along a course, within `band` metres of the
+// reference radius: within the course's width either side the surface sinks by the section's
+// depth across the floor, easing back up the walls to nothing at the width, steepest midway.
+// Sections are interpolated linearly along each arc of the course, and where its arcs overlap the
+// surface sinks by the deepest of them. Unlike a valley it cuts to no set radius: it follows the
+// ground it presses into, however earlier operations shaped it.
+struct Hollow {
+    std::shared_ptr<const SurfacePath> course;
+    // One for each vertex of the course.
+    std::shared_ptr<const std::vector<HollowSection>> sections;
+    double reference_radius = 1.0;
+    double band = 1.0;
+    friend bool operator==(const Hollow& a, const Hollow& b) noexcept {
+        const bool same_course =
+            a.course == b.course || (a.course && b.course && *a.course == *b.course);
+        const bool same_sections =
+            a.sections == b.sections || (a.sections && b.sections && *a.sections == *b.sections);
+        return same_course && same_sections && a.reference_radius == b.reference_radius &&
+               a.band == b.band;
+    }
+};
+using Operation = std::variant<ShapeOp, Displace, Paint, Uplift, SurfacePaint, Valley, Hollow>;
 
 // Finite parameters within their meaningful ranges; solid-making operations carry a solid
 // material.

@@ -66,4 +66,30 @@ inline Valley valley(const std::vector<dmath::Vec3>& points, const ValleyShape& 
         .top_radius = shape.top_radius};
 }
 
+// A hollow through the directions `points`, normalized, `width` metres wide either side with a
+// floor `floor` metres wide either side, sinking the ground `depth` metres.
+struct HollowShape {
+    double width = 20.0;
+    double floor = 4.0;
+    double depth = 3.0;
+    double reference_radius = 1000.0;
+    double band = 100.0;
+};
+
+inline Hollow hollow(const std::vector<dmath::Vec3>& points, const HollowShape& shape) {
+    std::vector<SurfacePath::Vertex> v;
+    std::vector<HollowSection> sections;
+    v.reserve(points.size());
+    sections.reserve(points.size());
+    for (const dmath::Vec3& p : points) {
+        v.push_back({.direction = dmath::normalized(p), .width = shape.width});
+        sections.push_back({.depth = shape.depth, .floor = shape.floor});
+    }
+    return Hollow{
+        .course = std::make_shared<const SurfacePath>(SurfacePath::create(std::move(v)).value()),
+        .sections = std::make_shared<const std::vector<HollowSection>>(std::move(sections)),
+        .reference_radius = shape.reference_radius,
+        .band = shape.band};
+}
+
 } // namespace ws::model::test

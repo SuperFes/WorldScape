@@ -80,6 +80,12 @@ std::vector<Operation> samples() {
                       .bed_to = 12350.0,
                       .reference_radius = 12500.0,
                       .top_radius = 13000.0}),
+        test::hollow({{.x = -0.2, .y = 0.1, .z = 1.0}, {.x = -0.25, .z = 1.0}},
+                     {.width = 12.5,
+                      .floor = 2.25,
+                      .depth = 1.75,
+                      .reference_radius = 12500.0,
+                      .band = 700.0}),
     };
 }
 
@@ -107,6 +113,7 @@ TEST_CASE("each operation type has its own kind", "[model][codec]") {
     CHECK(unwrap(encode(ops[7])).kind == OperationKind::SurfacePaint);
     CHECK(unwrap(encode(ops[9])).kind == OperationKind::SurfacePaint);
     CHECK(unwrap(encode(ops[10])).kind == OperationKind::Valley);
+    CHECK(unwrap(encode(ops[11])).kind == OperationKind::Hollow);
 }
 
 TEST_CASE("the payload layout is fixed", "[model][codec]") {
@@ -260,6 +267,28 @@ TEST_CASE("valley decoding refuses courses it cannot hold", "[model][codec]") {
     // The first bed's sign bit: a negative radius.
     flooded[count_at + 4 + (std::size_t{4} * 8) + 7] ^= std::byte{0x80};
     CHECK(code_of(kind, flooded) == ws::ErrorCode::Corrupt);
+}
+
+TEST_CASE("hollow decoding refuses courses it cannot hold", "[model][codec]") {
+    const auto hollow = unwrap(encode(samples()[11]));
+    const auto kind = static_cast<std::uint16_t>(hollow.kind);
+    // version, two doubles, then the vertex count, then six doubles per vertex.
+    constexpr std::size_t count_at = 1 + (std::size_t{2} * 8);
+    constexpr std::size_t vertex_bytes = std::size_t{6} * 8;
+
+    auto huge = hollow.payload;
+    huge[count_at + 3] = std::byte{0x40};
+    CHECK(code_of(kind, huge) == ws::ErrorCode::Parse);
+
+    auto one = hollow.payload;
+    one[count_at] = std::byte{1};
+    one.resize(count_at + 4 + vertex_bytes);
+    CHECK(code_of(kind, one) == ws::ErrorCode::Corrupt);
+
+    auto raised = hollow.payload;
+    // The first depth's sign bit: a hollow that raises the ground.
+    raised[count_at + 4 + (std::size_t{4} * 8) + 7] ^= std::byte{0x80};
+    CHECK(code_of(kind, raised) == ws::ErrorCode::Corrupt);
 }
 
 TEST_CASE("version 2 and 3 operations still decode", "[model][codec]") {

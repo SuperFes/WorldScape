@@ -85,6 +85,30 @@ bool valid_valley(const Valley& o) {
     return true;
 }
 
+bool valid_hollow(const Hollow& o) {
+    if (o.course == nullptr || o.sections == nullptr ||
+        o.sections->size() != o.course->vertices().size() || !positive(o.reference_radius) ||
+        !positive(o.band)) {
+        return false;
+    }
+    for (std::size_t i = 0; i < o.sections->size(); ++i) {
+        const HollowSection& s = (*o.sections)[i];
+        if (!non_negative(s.depth) || !non_negative(s.floor) ||
+            !(s.floor < o.course->vertices()[i].width)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+double deepest(const Hollow& o) {
+    double most = 0.0;
+    for (const HollowSection& s : *o.sections) {
+        most = std::max(most, s.depth);
+    }
+    return most;
+}
+
 double lowest_bed(const Valley& o) {
     double lowest = o.top_radius;
     for (const ValleySection& s : *o.sections) {
@@ -159,6 +183,7 @@ bool is_valid(const Operation& op) {
                        o.octaves >= 1 && o.octaves <= 32;
             },
             [](const Valley& o) { return valid_valley(o); },
+            [](const Hollow& o) { return valid_hollow(o); },
         },
         op);
 }
@@ -190,6 +215,10 @@ Box influence(const Operation& op) {
             [](const Valley& o) {
                 return shell_influence(*o.course, o.reference_radius, lowest_bed(o), o.top_radius);
             },
+            [](const Hollow& o) {
+                return shell_influence(*o.course, o.reference_radius,
+                                       o.reference_radius - o.band, o.reference_radius + o.band);
+            },
         },
         op);
 }
@@ -204,6 +233,7 @@ double reach(const Operation& op) {
                           [](const SurfacePaint&) { return 0.0; },
                           // Like any cut without a blend: it moves no surface outside its shape.
                           [](const Valley&) { return 0.0; },
+                          [](const Hollow& o) { return deepest(o); },
                       },
                       op);
 }

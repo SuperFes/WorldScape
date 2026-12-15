@@ -170,6 +170,10 @@ bool reaches(const Operation& op, const Interval& radii) noexcept {
     if (const auto* p = std::get_if<SurfacePaint>(&op)) {
         return in_band(*p, radii);
     }
+    if (const auto* h = std::get_if<Hollow>(&op)) {
+        return radii.hi >= h->reference_radius - h->band &&
+               radii.lo <= h->reference_radius + h->band;
+    }
     return true;
 }
 
@@ -263,6 +267,9 @@ std::optional<CourseView> course_of(const Operation& op) noexcept {
     if (const auto* v = std::get_if<Valley>(&op)) {
         return CourseView{.path = v->course.get(), .reference_radius = v->reference_radius};
     }
+    if (const auto* h = std::get_if<Hollow>(&op)) {
+        return CourseView{.path = h->course.get(), .reference_radius = h->reference_radius};
+    }
     if (const auto* p = std::get_if<SurfacePaint>(&op); p != nullptr && p->course != nullptr) {
         return CourseView{.path = p->course.get(), .reference_radius = p->reference_radius};
     }
@@ -327,6 +334,34 @@ std::optional<double> valley_cut(const Valley& o, std::span<const std::uint32_t>
         cut = cut ? std::max(*cut, inside) : inside;
     }
     return cut;
+}
+
+// How far the hollow sinks the surface at p, from the arcs among `edges` whose width holds p:
+// the most any of them gives. `r` is the length of p.
+double hollow_depth(const Hollow& o, std::span<const std::uint32_t> edges, const Vec3& p,
+                    double r) {
+    if (!(std::abs(r - o.reference_radius) <= o.band)) {
+        return 0.0;
+    }
+    const SurfacePath& course = *o.course;
+    const std::vector<HollowSection>& sections = *o.sections;
+    const Vec3 direction = dmath::normalized(p);
+    double deepest = 0.0;
+    for (const std::uint32_t e : edges) {
+        const SurfacePath::EdgePoint at = course.edge_point(e, direction);
+        const double across = at.angle * o.reference_radius;
+        const double width = course.width_at(e, at.along);
+        if (!(across < width)) {
+            continue;
+        }
+        const HollowSection& a = sections[e];
+        const HollowSection& b = sections[e + 1];
+        const auto lerp = [&](double from, double to) { return from + (at.along * (to - from)); };
+        const double floor = lerp(a.floor, b.floor);
+        const double wall = std::clamp((across - floor) / (width - floor), 0.0, 1.0);
+        deepest = std::max(deepest, lerp(a.depth, b.depth) * (1.0 - incline(wall)));
+    }
+    return deepest;
 }
 
 // The direction `w` moves `direction` to on a sphere of `reference_radius`, by at most its
@@ -589,6 +624,7 @@ FieldSample Evaluator::operator()(const Vec3& p, double spacing) const {
                                s.distance = std::max(s.distance, *cut);
                            }
                        },
+                       [&](const Hollow& o) { s.distance += hollow_depth(o, a.loop.edges, p, r); },
                    },
                    (*ops_)[a.op]);
     }
@@ -658,6 +694,14 @@ FieldBound Evaluator::bound(double spacing) const {
                     }
                     const double most = std::min(radii.hi - bed, o.top_radius - radii.lo);
                     f = Interval{.lo = f.lo, .hi = std::max(f.hi, most)};
+                },
+                [&](const Hollow& o) {
+                    double deepest = 0.0;
+                    for (const std::uint32_t e : a.loop.edges) {
+                        deepest = std::max(
+                            {deepest, (*o.sections)[e].depth, (*o.sections)[e + 1].depth});
+                    }
+                    f = Interval{.lo = f.lo, .hi = f.hi + deepest};
                 },
             },
             (*ops_)[a.op]);
