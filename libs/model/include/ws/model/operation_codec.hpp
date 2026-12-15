@@ -36,7 +36,7 @@ enum class OperationKind : std::uint8_t {
     Valley = 6,
 };
 
-inline constexpr std::uint8_t operation_format_version = 3;
+inline constexpr std::uint8_t operation_format_version = 4;
 // The oldest version still decoded: version 2 surface paints carry no course.
 inline constexpr std::uint8_t oldest_operation_format_version = 2;
 

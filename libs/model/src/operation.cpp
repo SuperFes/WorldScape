@@ -45,14 +45,19 @@ Box shell_influence(const Vec3& c, double cap, double inner, double outer) {
     return Box{.min = {.x = x.lo, .y = y.lo, .z = z.lo}, .max = {.x = x.hi, .y = y.hi, .z = z.hi}};
 }
 
-// The shell cut to the cap around a loop widened by its widest vertex.
-Box shell_influence(const SurfaceLoop* loop, double reference_radius, double inner, double outer) {
+// The shell cut to the cap around a loop widened by its widest vertex and `margin` metres more.
+Box shell_influence(const SurfaceLoop* loop, double reference_radius, double inner, double outer,
+                    double margin = 0.0) {
     if (loop == nullptr || loop->cap_angle() >= std::numbers::pi) {
         return shell_influence(Vec3{}, std::numbers::pi, inner, outer);
     }
     return shell_influence(loop->cap_centre(),
-                           loop->cap_angle() + (loop->max_width() / reference_radius), inner,
-                           outer);
+                           loop->cap_angle() + ((loop->max_width() + margin) / reference_radius),
+                           inner, outer);
+}
+
+bool valid_warp(const Warp& w) {
+    return non_negative(w.amplitude) && positive(w.wavelength) && w.octaves >= 1 && w.octaves <= 32;
 }
 
 // The shell cut to the cap around a course widened by its widest vertex.
@@ -145,7 +150,7 @@ bool is_valid(const Operation& op) {
             },
             [](const Uplift& o) {
                 return o.loop != nullptr && std::isfinite(o.height) &&
-                       positive(o.reference_radius) && positive(o.band);
+                       positive(o.reference_radius) && positive(o.band) && valid_warp(o.warp);
             },
             [](const SurfacePaint& o) {
                 return (o.loop == nullptr || o.course == nullptr) &&
@@ -172,7 +177,7 @@ Box influence(const Operation& op) {
             [](const Uplift& o) {
                 return shell_influence(o.loop.get(), o.reference_radius,
                                        o.reference_radius - (2.0 * o.band),
-                                       o.reference_radius + (2.0 * o.band));
+                                       o.reference_radius + (2.0 * o.band), o.warp.amplitude);
             },
             [](const SurfacePaint& o) {
                 const double inner = o.reference_radius - o.band;

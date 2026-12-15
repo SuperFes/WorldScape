@@ -53,6 +53,11 @@ Uplift plateau(double height = 30.0) {
                   .band = 80.0};
 }
 
+// Wandering up to 8 m from where a point lies, in octaves from 30 m.
+Warp wander(std::uint64_t seed = 31) {
+    return Warp{.seed = seed, .amplitude = 8.0, .wavelength = 30.0, .octaves = 8};
+}
+
 // A valley across the top of the planet, bending once, its bed 10 to 15 m below the ground.
 Valley gorge(const test::ValleyShape& shape = {}) {
     return test::valley({{.x = -0.1, .y = 0.02, .z = 1.0},
@@ -412,6 +417,63 @@ TEST_CASE("uplifts stacked half a width apart build an even incline", "[model][e
     }
 }
 
+TEST_CASE("a warped uplift's outline wanders by no more than the warp", "[model][evaluate]") {
+    Uplift warped = plateau();
+    warped.warp = wander();
+    const std::vector<Operation> flat{planet()};
+    const std::vector<Operation> ops{planet(), warped};
+    const auto raised = [&](const Vec3& p) {
+        return evaluate(flat, p, 0.0).distance - evaluate(ops, p, 0.0).distance;
+    };
+    // The plateau's rim lies 100 m from the pole and eases over 20 m: warped by up to 8 m, ground
+    // within 82 m is fully raised and ground past 118 m untouched, all the way round.
+    std::size_t partly = 0;
+    double least = 30.0;
+    double most = 0.0;
+    for (int i = 0; i < 720; ++i) {
+        const double around = 2.0 * std::numbers::pi * i / 720.0;
+        const auto at = [&](double metres) {
+            const double polar = metres / radius;
+            return at_radius({.x = ws::dmath::sin(polar) * ws::dmath::cos(around),
+                              .y = ws::dmath::sin(polar) * ws::dmath::sin(around),
+                              .z = ws::dmath::cos(polar)},
+                             radius);
+        };
+        REQUIRE(raised(at(81.0)) == Approx(30.0));
+        REQUIRE(raised(at(119.0)) == Approx(0.0).margin(1e-9));
+        const double rim = raised(at(100.0));
+        least = std::min(least, rim);
+        most = std::max(most, rim);
+        partly += rim > 0.0 && rim < 30.0 ? 1U : 0U;
+    }
+    // Unwarped, the rim stands at half height all round; warped, it wanders above and below.
+    CHECK(partly > 600);
+    CHECK(least < 10.0);
+    CHECK(most > 20.0);
+}
+
+TEST_CASE("uplifts sharing a warp stay nested", "[model][evaluate]") {
+    const Uplift inner{.loop = test::ring({.z = 1.0}, 0.05, 64, 10.0),
+                       .height = 10.0,
+                       .reference_radius = radius,
+                       .band = 80.0,
+                       .warp = wander()};
+    Uplift outer = inner;
+    outer.loop = test::ring({.z = 1.0}, 0.07, 64, 10.0);
+    const std::vector<Operation> flat{planet()};
+    const std::vector<Operation> inner_ops{planet(), inner};
+    const std::vector<Operation> outer_ops{planet(), outer};
+    ws::dmath::Rng rng{41};
+    for (int i = 0; i < 2000; ++i) {
+        const Vec3 p =
+            at_radius({.x = rng.uniform(-0.1, 0.1), .y = rng.uniform(-0.1, 0.1), .z = 1.0}, radius);
+        const double base = evaluate(flat, p, 0.0).distance;
+        // Wherever the inner one raises the ground, the outer one raises it at least as much.
+        REQUIRE(base - evaluate(inner_ops, p, 0.0).distance <=
+                base - evaluate(outer_ops, p, 0.0).distance + 1e-9);
+    }
+}
+
 TEST_CASE("valleys cut the ground down to their floor and walls", "[model][evaluate]") {
     const std::vector<Operation> flat{planet()};
     const Valley v = test::valley({{.x = -0.1, .z = 1.0}, {.x = 0.1, .z = 1.0}}, {});
@@ -470,7 +532,8 @@ TEST_CASE("a prepared region evaluates exactly like each point", "[model][evalua
         Uplift{.loop = test::ring({.x = 0.1, .z = 1.0}, 0.03, 7, 35.0),
                .height = -12.0,
                .reference_radius = radius,
-               .band = 80.0},
+               .band = 80.0,
+               .warp = wander()},
         topsoil(),
         topsoil(test::ring({.x = 0.12, .y = 0.05, .z = 1.0}, 0.02, 5, 12.0)),
         gorge(),
@@ -501,7 +564,8 @@ TEST_CASE("regions refined from a prepared region evaluate exactly like each poi
         Uplift{.loop = test::ring({.x = 0.1, .z = 1.0}, 0.03, 7, 35.0),
                .height = -12.0,
                .reference_radius = radius,
-               .band = 80.0},
+               .band = 80.0,
+               .warp = wander()},
         topsoil(),
         topsoil(test::ring({.x = 0.12, .y = 0.05, .z = 1.0}, 0.02, 5, 12.0)),
         gorge(),
@@ -680,6 +744,17 @@ TEST_CASE("operations are checked and know their reach", "[model][operation]") {
     u = plateau();
     u.height = nan;
     CHECK_FALSE(is_valid(u));
+    u = plateau();
+    u.warp = wander();
+    CHECK(is_valid(u));
+    u.warp.amplitude = -1.0;
+    CHECK_FALSE(is_valid(u));
+    u.warp = wander();
+    u.warp.wavelength = 0.0;
+    CHECK_FALSE(is_valid(u));
+    u.warp = wander();
+    u.warp.octaves = 33;
+    CHECK_FALSE(is_valid(u));
     CHECK(reach(plateau(-45.0)) == 45.0);
 
     const ShapeOp cut{.shape = Sphere{.centre = {.x = 10, .y = 0, .z = 0}, .radius = 2.0},
@@ -783,7 +858,8 @@ TEST_CASE("outside its influence an operation changes only far distances", "[mod
             op = Uplift{.loop = loop,
                         .height = (i % 2 == 0) ? r : -r,
                         .reference_radius = radius,
-                        .band = 2.0 * r};
+                        .band = 2.0 * r,
+                        .warp = i % 4 == 2 ? wander() : Warp{}};
         }
         const Box reach = influence(op);
         const std::vector<Operation> before{planet(), hills()};

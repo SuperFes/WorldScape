@@ -49,6 +49,10 @@ constexpr double reach_reliefs = 2.0;
 // Heights of the detail layers, in reliefs.
 constexpr double hills_reliefs = 0.06;
 constexpr double fine_reliefs = 0.02;
+// How far relief outlines wander, and the longest wavelength they wander over, in the
+// simulation's cells.
+constexpr double warp_cells = 0.2;
+constexpr double warp_wavelength_cells = 1.0;
 
 // How much of the detail layers' height shows on ground this many canonical kilometres above
 // the sea: plains and shelves stay smooth, mountains and the deep sea floor rough, and the coast
@@ -290,13 +294,23 @@ Result<std::vector<model::Operation>> planet_operations(std::uint64_t seed,
                                .reference_radius = r,
                                .ramp = detail_ramp(settings)};
     };
+    // The outlines wander by a fraction of the simulation's cell, below what it can place, in
+    // fractal detail down to the leaves: coasts and slopes take natural shapes at every scale.
+    const model::Warp wander{
+        .seed = dmath::derive(seed, "world.relief.warp"),
+        .amplitude = warp_cells * relief.cell_m,
+        .wavelength = warp_wavelength_cells * relief.cell_m,
+        .octaves = detail::octaves_to_leaf(warp_wavelength_cells * relief.cell_m, leaf_size_m)};
     std::vector<model::Operation> ops;
     ops.reserve(relief.uplifts.size() + 3);
     ops.emplace_back(
         model::ShapeOp{.shape = model::Sphere{.centre = {}, .radius = r + relief.base_height_m},
                        .combine = model::Combine::Add,
                        .material = bedrock});
-    ops.insert(ops.end(), relief.uplifts.begin(), relief.uplifts.end());
+    for (model::Uplift u : relief.uplifts) {
+        u.warp = wander;
+        ops.emplace_back(std::move(u));
+    }
     // Hills and fine detail the simulation is too coarse to show.
     ops.emplace_back(layer("world.detail.hills", 0.05 * r, hills_reliefs * settings.relief_m, 4));
     const double fine = 0.01 * r;

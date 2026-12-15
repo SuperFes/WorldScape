@@ -44,6 +44,8 @@ struct Relief {
     // extremes, widened by the contour intervals the sculpting can stray from it.
     double lowest_m = 0.0;
     double highest_m = 0.0;
+    // Spacing of the simulation's cells on the planet: the finest shape its outlines can hold.
+    double cell_m = 0.0;
 };
 
 // `sea_level_m` is the sea's height above the radius.

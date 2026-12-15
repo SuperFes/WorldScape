@@ -96,22 +96,39 @@ struct Paint {
     friend bool operator==(const Paint&, const Paint&) = default;
 };
 
+// Fractal noise moving the point an outline is measured from along the surface, by at most
+// `amplitude` metres, in octaves from `wavelength` metres halving `octaves` times and keeping only
+// those the sampling can show: an outline measured from the moved point wanders naturally, with
+// bays and headlands at every scale. Operations sharing a warp are moved as one, so outlines
+// nested before stay nested. No amplitude, no warp.
+struct Warp {
+    std::uint64_t seed = 0;
+    double amplitude = 0.0;
+    double wavelength = 1.0;
+    int octaves = 1;
+
+    friend bool operator==(const Warp&, const Warp&) = default;
+};
+
 // Raises the ground inside a loop on the surface by `height` metres, or lowers it for a negative
 // height, easing in across each vertex's width (metres along the reference sphere) centred on
 // the loop: sculpting a region up or down. The ease is steepest at the loop and its slope falls
 // off evenly to either side, so uplifts stacked half a width apart build an even incline. It acts
 // fully on ground within `band` metres of the reference radius and fades out over a second band
-// beyond, so ground far above or below is left alone.
+// beyond, so ground far above or below is left alone. The loop is measured from where `warp`
+// moves each point.
 struct Uplift {
     std::shared_ptr<const SurfaceLoop> loop;
     double height = 0.0;
     double reference_radius = 1.0;
     double band = 1.0;
+    // Initialized explicitly so designated initializers may leave it out.
+    Warp warp{}; // NOLINT(readability-redundant-member-init)
 
     friend bool operator==(const Uplift& a, const Uplift& b) noexcept {
         const bool same_loop = a.loop == b.loop || (a.loop && b.loop && *a.loop == *b.loop);
         return same_loop && a.height == b.height && a.reference_radius == b.reference_radius &&
-               a.band == b.band;
+               a.band == b.band && a.warp == b.warp;
     }
 };
 

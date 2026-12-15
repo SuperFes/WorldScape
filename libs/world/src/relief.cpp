@@ -254,6 +254,7 @@ Relief sculpted_relief(const geodesic::Grid& grid, std::span<const double> eleva
     const double straying = stray_intervals * relief_interval_km;
     relief.lowest_m = (lowest - straying) * metres_per_km;
     relief.highest_m = (highest + straying) * metres_per_km;
+    relief.cell_m = cell_angle * radius_m;
     log::info(channel(),
               "relief from {:.2f} to {:.2f} km: {} levels, {} uplifts of {} vertices, {} loops "
               "dropped, {} left unsmoothed, {:.4f} of checked cells faithful",

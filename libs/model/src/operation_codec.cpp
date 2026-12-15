@@ -169,6 +169,10 @@ OperationKind write_body(ByteWriter& w, const Operation& op) {
                               write_f64(w, o.reference_radius);
                               write_f64(w, o.band);
                               write_loop(w, o.loop.get());
+                              w.write(o.warp.seed);
+                              write_f64(w, o.warp.amplitude);
+                              write_f64(w, o.warp.wavelength);
+                              w.write(static_cast<std::uint8_t>(o.warp.octaves));
                               return OperationKind::Uplift;
                           },
                           [&](const SurfacePaint& o) {
@@ -230,8 +234,8 @@ Result<std::shared_ptr<const SurfaceLoop>> read_loop(Reader& r) {
     return std::make_shared<const SurfaceLoop>(std::move(*loop));
 }
 
-// Everything but the version.
-Result<Uplift> decode_uplift(Reader& r) {
+// Everything but the version; uplifts from before warps were recorded have none.
+Result<Uplift> decode_uplift(Reader& r, std::uint8_t version) {
     Uplift o;
     o.height = r.f64();
     o.reference_radius = r.f64();
@@ -244,6 +248,12 @@ Result<Uplift> decode_uplift(Reader& r) {
         return make_error(ErrorCode::Corrupt, "uplift has no loop");
     }
     o.loop = std::move(*loop);
+    if (version >= 4) {
+        o.warp.seed = r.read<std::uint64_t>();
+        o.warp.amplitude = r.f64();
+        o.warp.wavelength = r.f64();
+        o.warp.octaves = r.read<std::uint8_t>();
+    }
     return o;
 }
 
@@ -393,7 +403,7 @@ Result<Operation> decode(std::uint16_t kind, std::span<const std::byte> payload)
         break;
     }
     case OperationKind::Uplift: {
-        auto uplift = decode_uplift(r);
+        auto uplift = decode_uplift(r, version);
         if (!uplift) {
             return std::unexpected{std::move(uplift.error())};
         }

@@ -127,12 +127,16 @@ struct LoopView {
     const SurfaceLoop* loop = nullptr;
     double reference_radius = 1.0;
     double zone = 1.0;
+    // How far, in radians, a warp may move a point before the loop is measured from it.
+    double warp = 0.0;
 };
 
 std::optional<LoopView> loop_view(const Operation& op) noexcept {
     if (const auto* u = std::get_if<Uplift>(&op)) {
-        return LoopView{
-            .loop = u->loop.get(), .reference_radius = u->reference_radius, .zone = 0.5};
+        return LoopView{.loop = u->loop.get(),
+                        .reference_radius = u->reference_radius,
+                        .zone = 0.5,
+                        .warp = u->warp.amplitude / u->reference_radius};
     }
     if (const auto* p = std::get_if<SurfacePaint>(&op); p != nullptr && p->loop != nullptr) {
         return LoopView{
@@ -176,7 +180,8 @@ Preparation prepare(const LoopView& o, const Box& region,
         }
     };
     const Vec3 middle = (region.min + region.max) * 0.5;
-    const double cone = cone_angle(region, middle);
+    // Every point of the region, once warped, lies within the cone widened by the warp.
+    const double cone = std::min(cone_angle(region, middle) + o.warp, std::numbers::pi);
     Preparation out;
     if (cone >= std::numbers::pi) {
         each_edge([&](std::uint32_t e) { out.edges.push_back(e); });
@@ -284,16 +289,54 @@ std::optional<double> valley_cut(const Valley& o, std::span<const std::uint32_t>
     return cut;
 }
 
+// The direction `w` moves `direction` to on a sphere of `reference_radius`, by at most its
+// amplitude, keeping only octaves the spacing can show.
+Vec3 warped(const Warp& w, const Vec3& direction, double reference_radius, double spacing) {
+    if (w.amplitude == 0.0) {
+        return direction;
+    }
+    const Vec3 q = direction * reference_radius;
+    const noise::Fractal fractal{
+        .octaves = w.octaves, .frequency = 1.0 / w.wavelength, .lacunarity = 2.0, .gain = 0.5};
+    const double cutoff = spacing > 0.0 ? 0.5 / spacing : noise::no_cutoff;
+    // Three independent noises, one per axis, each within the bound; their vector is no longer
+    // than the bound times the square root of three.
+    const double scale = w.amplitude / (noise::amplitude_bound(fractal) * std::numbers::sqrt3);
+    const Vec3 move{.x = noise::fbm(w.seed, fractal, q.x, q.y, q.z, cutoff),
+                    .y = noise::fbm(w.seed + 1, fractal, q.x, q.y, q.z, cutoff),
+                    .z = noise::fbm(w.seed + 2, fractal, q.x, q.y, q.z, cutoff)};
+    const Vec3 along = move - (direction * dmath::dot(move, direction));
+    return dmath::normalized(q + (along * scale));
+}
+
+// The last warp worked out at a point, as operations sharing one ask for it again and again.
+struct WarpCache {
+    const Warp* warp = nullptr;
+    double reference_radius = 0.0;
+    Vec3 direction;
+
+    const Vec3& at(const Warp& w, const Vec3& d, double radius, double spacing) {
+        if (warp == nullptr || !(*warp == w) || reference_radius != radius) {
+            warp = &w;
+            reference_radius = radius;
+            direction = warped(w, d, radius, spacing);
+        }
+        return direction;
+    }
+};
+
 // `r` is the length of p.
-double uplift_height(const Uplift& o, const Evaluator::LoopRegion& region, const Vec3& p,
-                     double r) {
+double uplift_height(const Uplift& o, const Evaluator::LoopRegion& region, const Vec3& p, double r,
+                     double spacing, WarpCache& warps) {
     const double weight = band_weight(o, r);
     if (weight == 0.0) {
         return 0.0;
     }
     double ease = 1.0;
     if (!region.settled) {
-        const SurfaceLoop::Nearest n = o.loop->nearest(dmath::normalized(p), region.edges);
+        const Vec3 d = dmath::normalized(p);
+        const SurfaceLoop::Nearest n =
+            o.loop->nearest(warps.at(o.warp, d, o.reference_radius, spacing), region.edges);
         const double t =
             std::clamp(0.5 - ((n.signed_angle * o.reference_radius) / n.width), 0.0, 1.0);
         ease = incline(t);
@@ -435,6 +478,7 @@ Evaluator Evaluator::within(const Box& part) const {
 FieldSample Evaluator::operator()(const Vec3& p, double spacing) const {
     FieldSample s;
     const double r = dmath::length(p);
+    WarpCache warps;
     for (const Active& a : active_) {
         std::visit(Overloaded{
                        [&](const ShapeOp& o) {
@@ -466,7 +510,9 @@ FieldSample Evaluator::operator()(const Vec3& p, double spacing) const {
                                s.material = o.material;
                            }
                        },
-                       [&](const Uplift& o) { s.distance -= uplift_height(o, a.loop, p, r); },
+                       [&](const Uplift& o) {
+                           s.distance -= uplift_height(o, a.loop, p, r, spacing, warps);
+                       },
                        [&](const SurfacePaint& o) {
                            if (paints(o, a.loop, p, r, s.distance, spacing)) {
                                s.material = o.material;

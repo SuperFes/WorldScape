@@ -45,7 +45,11 @@ std::vector<Operation> samples() {
         Uplift{.loop = test::ring({.x = 0.3, .y = -0.2, .z = 1.0}, 0.05, 9, 17.5),
                .height = -123.25,
                .reference_radius = 12500.0,
-               .band = 1000.0},
+               .band = 1000.0,
+               .warp = {.seed = 0x1234'5678'9abc'def0ULL,
+                        .amplitude = 55.5,
+                        .wavelength = 880.0,
+                        .octaves = 13}},
         SurfacePaint{.loop = test::ring({.x = -0.4, .y = 0.1, .z = 1.0}, 0.2, 6, 40.0),
                      .material = 12,
                      .depth = 2.5,
@@ -258,18 +262,26 @@ TEST_CASE("valley decoding refuses courses it cannot hold", "[model][codec]") {
     CHECK(code_of(kind, flooded) == ws::ErrorCode::Corrupt);
 }
 
-TEST_CASE("version 2 operations still decode", "[model][codec]") {
-    // The same layouts but for surface paints, which then had no course after the loop.
-    for (const Operation& op : samples()) {
-        if (const auto* paint = std::get_if<SurfacePaint>(&op);
-            paint != nullptr && paint->course != nullptr) {
-            continue;
+TEST_CASE("version 2 and 3 operations still decode", "[model][codec]") {
+    // The same layouts but for uplifts, which before version 4 had no warp after the loop, and
+    // surface paints, which before version 3 had no course after the loop.
+    constexpr std::size_t warp_bytes = 8 + 8 + 8 + 1;
+    for (const std::uint8_t version : {std::uint8_t{2}, std::uint8_t{3}}) {
+        for (Operation op : samples()) {
+            if (const auto* paint = std::get_if<SurfacePaint>(&op);
+                version == 2 && paint != nullptr && paint->course != nullptr) {
+                continue;
+            }
+            EncodedOperation e = unwrap(encode(op));
+            e.payload[0] = std::byte{version};
+            if (e.kind == OperationKind::SurfacePaint && version == 2) {
+                e.payload.resize(e.payload.size() - 4);
+            }
+            if (auto* uplift = std::get_if<Uplift>(&op)) {
+                e.payload.resize(e.payload.size() - warp_bytes);
+                uplift->warp = {};
+            }
+            CHECK(unwrap(decode(static_cast<std::uint16_t>(e.kind), e.payload)) == op);
         }
-        EncodedOperation e = unwrap(encode(op));
-        e.payload[0] = std::byte{2};
-        if (e.kind == OperationKind::SurfacePaint) {
-            e.payload.resize(e.payload.size() - 4);
-        }
-        CHECK(unwrap(decode(static_cast<std::uint16_t>(e.kind), e.payload)) == op);
     }
 }
