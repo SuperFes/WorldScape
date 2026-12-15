@@ -124,13 +124,13 @@ TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to th
     CHECK(model::ramp_scale(crests.ramp, 1000.0) == 1.0);
     // The finest layer reaches down to the leaf size: 125 m halves eight times above 0.25 m.
     CHECK(std::get<model::Displace>(ops[i + 2]).octaves == 9);
-    // One channel along each valley, narrower than it.
+    // One channel along each valley, narrower than its floor and cut below it.
     for (std::size_t k = 0; k < valleys; ++k) {
         const auto& valley = std::get<model::Valley>(ops[first_valley + k]);
         const auto& channel = std::get<model::Valley>(ops[i + 3 + k]);
         CHECK(model::is_valid(channel));
         CHECK(channel.sections->front().floor < valley.sections->front().floor);
-        CHECK(channel.sections->front().bed_radius == valley.sections->front().bed_radius);
+        CHECK(channel.sections->front().bed_radius < valley.sections->front().bed_radius);
     }
     const std::size_t first_coat = i + 3 + valleys;
     REQUIRE(first_coat < ops.size());
@@ -158,7 +158,7 @@ TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to th
     CHECK(fingerprint(ops) !=
           fingerprint(unwrap(planet_operations(8, sized(12500.0, 1000.0), detail))));
     INFO("fingerprint " << fingerprint(ops));
-    CHECK(fingerprint(ops) == 0xa3aeab7c41297d16ULL);
+    CHECK(fingerprint(ops) == 0x56fe452ce2944843ULL);
 
     auto bad = sized(12500.0, 1000.0);
     bad.tectonics.plates = 1;

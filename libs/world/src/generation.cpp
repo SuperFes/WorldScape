@@ -221,10 +221,12 @@ Result<RiverValleys> carve_rivers(std::span<const model::Operation> relief, std:
          .band_m = coat_band(settings, detail, ground_range),
          .leaf_size_m = detail.leaf_size_m,
          .seed = dmath::derive(seed, "world.rivers")});
-    log::info(channel(),
-              "rivers on {} cells: ground read in {:.1f} s, {} valleys of {} vertices in {:.1f} s",
-              grid->cell_count(), ground_s, valleys.valleys.size(), valleys.vertices,
-              seconds_since(started));
+    log::info(
+        channel(),
+        "rivers on {} cells: ground read in {:.1f} s, {} valleys of {} vertices, channels of {} "
+        "vertices in {:.1f} s",
+        grid->cell_count(), ground_s, valleys.valleys.size(), valleys.vertices,
+        valleys.channel_vertices, seconds_since(started));
     return valleys;
 }
 

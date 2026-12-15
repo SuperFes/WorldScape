@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <vector>
 
@@ -112,22 +113,108 @@ TEST_CASE("rivers cut valleys falling to the sea, deepest through high ground", 
         // off their mouths.
         REQUIRE(sections.back().bed_radius < sections.front().bed_radius);
         REQUIRE(sections.back().bed_radius - radius > -10.0);
-        // The channel follows the same bed, as wide as the river, its walls climbing past the
-        // 10 m detail could raise across it.
+        // The channel runs from the valley's source to its end along a bed no higher than the
+        // floodplain, never uphill, cut a channel's depth and more into it, its walls climbing
+        // past the 10 m detail could raise across it.
         const model::Valley& channel = r.channels[k];
         REQUIRE(model::is_valid(channel));
         const auto& cut = *channel.sections;
-        REQUIRE(cut.size() == sections.size());
+        const auto along = channel.course->vertices();
+        CHECK(model::angle_between(along.front().direction, vertices.front().direction) < 1e-12);
+        CHECK(model::angle_between(along.back().direction, vertices.back().direction) < 1e-12);
+        CHECK(cut.back().bed_radius < sections.back().bed_radius);
         for (std::size_t j = 0; j < cut.size(); ++j) {
-            REQUIRE(cut[j].bed_radius == sections[j].bed_radius);
-            REQUIRE(cut[j].floor < sections[j].floor);
+            if (j > 0) {
+                REQUIRE(cut[j].bed_radius <= cut[j - 1].bed_radius);
+            }
             REQUIRE(cut[j].rise > 10.0);
-            REQUIRE(channel.course->vertices()[j].direction == vertices[j].direction);
         }
     }
     REQUIRE(high > 0);
     REQUIRE(low > 0);
     CHECK(high_cut / static_cast<double>(high) > 4.0 * (low_cut / static_cast<double>(low)));
+}
+
+TEST_CASE("channels meander within their floodplains", "[world][rivers]") {
+    const Island i = island();
+    const RiverValleys r = carve(i);
+    for (std::size_t k = 0; k < r.valleys.size(); ++k) {
+        const model::Valley& v = r.valleys[k];
+        for (const auto& point : r.channels[k].course->vertices()) {
+            // The floor where the valley's axis passes nearest.
+            std::size_t edge = 0;
+            double nearest = 10.0;
+            for (std::size_t e = 0; e < v.course->edge_count(); ++e) {
+                const double a = v.course->edge_point(e, point.direction).angle;
+                if (a < nearest) {
+                    nearest = a;
+                    edge = e;
+                }
+            }
+            const double t = v.course->edge_point(edge, point.direction).along;
+            const double floor = (*v.sections)[edge].floor +
+                                 (t * ((*v.sections)[edge + 1].floor - (*v.sections)[edge].floor));
+            REQUIRE(nearest * radius <= floor);
+        }
+    }
+}
+
+TEST_CASE("rivers meander across gentle ground, and run straighter down steep", "[world][rivers]") {
+    const Island i = island();
+    const RiverValleys r = carve(i);
+    // How much longer each channel runs than its valley, on the low ground near the shore and
+    // the high ground of the island's steep top.
+    const auto length = [](const model::SurfacePath& path, double below, double above,
+                           const auto& height_at) {
+        double total = 0.0;
+        const auto v = path.vertices();
+        for (std::size_t j = 1; j < v.size(); ++j) {
+            const double h = height_at(v[j].direction);
+            if (h >= above && h < below) {
+                total += model::angle_between(v[j - 1].direction, v[j].direction);
+            }
+        }
+        return total;
+    };
+    const auto height_at = [&](const ws::dmath::Vec3& d) { return ground_at(i, d); };
+    double low_channel = 0.0;
+    double low_valley = 0.0;
+    double high_channel = 0.0;
+    double high_valley = 0.0;
+    for (std::size_t k = 0; k < r.valleys.size(); ++k) {
+        const model::SurfacePath& valley = *r.valleys[k].course;
+        const model::SurfacePath& channel = *r.channels[k].course;
+        low_channel += length(channel, 0.3 * metres_per_km, 0.0, height_at);
+        low_valley += length(valley, 0.3 * metres_per_km, 0.0, height_at);
+        high_channel += length(channel, 1e9, 1.5 * metres_per_km, height_at);
+        high_valley += length(valley, 1e9, 1.5 * metres_per_km, height_at);
+    }
+    REQUIRE(low_valley > 0.0);
+    REQUIRE(high_valley > 0.0);
+    const double low = low_channel / low_valley;
+    const double high = high_channel / high_valley;
+    CHECK(low > 1.2);
+    CHECK(high < 1.1);
+    CHECK(low > high);
+}
+
+TEST_CASE("branches join the channel of the river they flow into", "[world][rivers]") {
+    const Island i = island();
+    const RiverValleys r = carve(i);
+    std::size_t joining = 0;
+    for (std::size_t k = 1; k < r.channels.size(); ++k) {
+        const ws::dmath::Vec3 mouth = r.channels[k].course->vertices().back().direction;
+        if (ground_at(i, mouth) < 0.0) {
+            continue;
+        }
+        ++joining;
+        double nearest = 10.0;
+        for (std::size_t j = 0; j < k; ++j) {
+            nearest = std::min(nearest, r.channels[j].course->angle_to(mouth));
+        }
+        CHECK(nearest * radius < 1e-6);
+    }
+    CHECK(joining > 0);
 }
 
 TEST_CASE("river valleys are deterministic", "[world][rivers][determinism]") {

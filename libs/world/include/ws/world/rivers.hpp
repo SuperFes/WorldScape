@@ -63,17 +63,21 @@ struct RiverValleys {
     std::vector<model::Valley> channels;
     // One for each valley, painting the bed the river runs over.
     std::vector<model::SurfacePaint> beds;
+    // Vertices of the valleys' courses, and of their channels'.
     std::size_t vertices = 0;
+    std::size_t channel_vertices = 0;
 };
 
 // The valleys the rivers have cut. Each river's bed falls from its source to its mouth on the
 // profile rivers wear toward, steep where little water flows and gentle where much does, cut down
 // from where the river meets the sea or a larger river; never above the ground less the depth of
-// its channel, so across plains it barely sinks in and through mountains it cuts deep. Its floor
-// is the width of its channel and floodplain, and its walls climb no steeper than loose ground
-// lies, up to the highest ground beside them; detail added afterwards roughens them like any
-// other ground. Its channel, as wide as the river, cuts through whatever that detail raises
-// across the bed, with walls as steep.
+// its channel, so across plains it barely sinks in and through mountains it cuts deep. Its
+// floodplain lies a channel's depth above the bed, wide enough to hold the river's meanders, and
+// its walls climb no steeper than loose ground lies, up to the highest ground beside them; detail
+// added afterwards roughens them like any other ground. Its channel, as wide as the river,
+// meanders across the floodplain, widely where the river runs gentle and hardly at all where it
+// runs steep, and cuts down through it and whatever detail rises across it, with walls as steep.
+// A branch's channel ends on the channel of the river it joins.
 [[nodiscard]] RiverValleys river_valleys(const RiverGround& ground, const RiverSettings& settings,
                                          const RiverPlanet& planet);
 
