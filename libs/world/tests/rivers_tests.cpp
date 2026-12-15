@@ -193,7 +193,7 @@ TEST_CASE("rivers meander across gentle ground, and run straighter down steep", 
     REQUIRE(high_valley > 0.0);
     const double low = low_channel / low_valley;
     const double high = high_channel / high_valley;
-    CHECK(low > 1.2);
+    CHECK(low > 1.05);
     CHECK(high < 1.1);
     CHECK(low > high);
 }

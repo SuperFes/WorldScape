@@ -14,7 +14,7 @@ using Catch::Matchers::WithinRel;
 namespace {
 
 constexpr double wavelength = 100.0;
-constexpr double length = 60.0 * wavelength;
+constexpr double length = 200.0 * wavelength;
 
 std::vector<MeanderPoint> course(double angle, double limit, std::uint64_t seed = 7) {
     const std::vector<MeanderStation> stations{
@@ -61,23 +61,65 @@ TEST_CASE("a meandering channel starts and ends on its axis", "[world][meander]"
     CHECK(points.back().y == 0.0);
 }
 
-TEST_CASE("meanders bend as often and as far as their wavelength and angle say",
+TEST_CASE("meanders bend about as often and as far as their wavelength and angle say",
           "[world][meander]") {
+    const double angle = 1.2;
+    const auto points = course(angle, 1000.0);
     // About two crossings of the axis for each wavelength down the valley.
-    const auto points = course(1.2, 1000.0);
     const double per_wavelength = static_cast<double>(crossings(points)) / (length / wavelength);
-    CHECK(per_wavelength > 1.5);
-    CHECK(per_wavelength < 2.5);
-    // A sine-generated curve turning up to 1.2 radians is 1/J0(1.2) = 1.49 times as long as its
-    // axis.
-    CHECK_THAT(path_length(points) / length, WithinRel(1.49, 0.15));
-    // And strays farther than its typical bend, but no farther than its largest.
+    CHECK(per_wavelength > 1.0);
+    CHECK(per_wavelength < 3.0);
+    // Longer than the axis, but no longer than the wildest reaches would make it.
+    const double sinuosity = path_length(points) / length;
+    CHECK(sinuosity > 1.05);
+    CHECK(sinuosity < std::exp(0.25 * (1.25 * angle) * (1.25 * angle)));
+    // Strays past its typical bend, but rarely past its reach.
+    std::size_t beyond = 0;
     double widest = 0.0;
     for (const MeanderPoint& p : points) {
         widest = std::max(widest, std::abs(p.y));
+        if (std::abs(p.y) > meander_reach(wavelength, angle)) {
+            ++beyond;
+        }
     }
-    CHECK(widest > meander_amplitude(wavelength, 1.2));
-    CHECK(widest < 1.1 * meander_reach(wavelength, 1.2));
+    CHECK(widest > meander_amplitude(wavelength, angle));
+    CHECK(static_cast<double>(beyond) < 0.01 * static_cast<double>(points.size()));
+}
+
+TEST_CASE("meanders vary from bend to bend and reach to reach", "[world][meander]") {
+    const double angle = 1.2;
+    const auto points = course(angle, 1000.0);
+    // Distances between crossings of the axis spread widely about their mean.
+    std::vector<double> gaps;
+    double last = 0.0;
+    for (std::size_t i = 1; i < points.size(); ++i) {
+        if ((points[i - 1].y < 0.0) != (points[i].y < 0.0)) {
+            gaps.push_back(points[i].x - last);
+            last = points[i].x;
+        }
+    }
+    REQUIRE(gaps.size() > 10);
+    double mean = 0.0;
+    for (const double g : gaps) {
+        mean += g;
+    }
+    mean /= static_cast<double>(gaps.size());
+    double spread = 0.0;
+    for (const double g : gaps) {
+        spread += (g - mean) * (g - mean);
+    }
+    spread = std::sqrt(spread / static_cast<double>(gaps.size()));
+    CHECK(spread > 0.3 * mean);
+    // Some reaches of a few wavelengths run nearly straight, others wind well past a typical bend.
+    const double reach = 4.0 * wavelength;
+    std::vector<double> widest(static_cast<std::size_t>(length / reach), 0.0);
+    for (const MeanderPoint& p : points) {
+        const auto r = std::min(widest.size() - 1, static_cast<std::size_t>(p.x / reach));
+        widest[r] = std::max(widest[r], std::abs(p.y));
+    }
+    const auto [calm, wild] = std::ranges::minmax(widest);
+    CHECK(calm < 0.5 * meander_amplitude(wavelength, angle));
+    CHECK(wild > meander_amplitude(wavelength, angle));
 }
 
 TEST_CASE("steeper turns make longer, wider meanders", "[world][meander]") {

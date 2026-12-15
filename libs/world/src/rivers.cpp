@@ -50,7 +50,7 @@ constexpr double meander_widths = 11.0;
 // meander rather than braid, 0.012 q^-0.44 (Leopold and Wolman). Between `windy_slopes` and
 // `straight_slopes` of that slope the angle falls from one to the other.
 constexpr double straightest = 0.25;
-constexpr double windiest = 1.5;
+constexpr double windiest = 1.1;
 constexpr double windy_slopes = 0.3;
 constexpr double straight_slopes = 5.0;
 // Axis bends no tighter than this many times the farthest the channel meanders, so its
