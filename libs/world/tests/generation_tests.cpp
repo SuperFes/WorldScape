@@ -132,33 +132,46 @@ TEST_CASE("a planet is bedrock sculpted by its tectonics, with detail down to th
         CHECK(channel.sections->front().floor < valley.sections->front().floor);
         CHECK(channel.sections->front().bed_radius < valley.sections->front().bed_radius);
     }
-    const std::size_t first_coat = i + 3 + valleys;
+    // Then what is left of the bends the rivers cut off.
+    std::size_t first_coat = i + 3 + valleys;
+    std::size_t oxbows = 0;
+    while (first_coat < ops.size() && std::holds_alternative<model::Hollow>(ops[first_coat])) {
+        CHECK(model::is_valid(ops[first_coat]));
+        ++oxbows;
+        ++first_coat;
+    }
     REQUIRE(first_coat < ops.size());
     // The first coat covers everything; the rest each paint one region of a biome; then the
-    // rivers' beds, one along each valley.
+    // rivers' beds, one along each valley, and the beds of the oxbows still holding water.
     CHECK(std::get<model::SurfacePaint>(ops[first_coat]).loop == nullptr);
     CHECK(std::get<model::SurfacePaint>(ops[first_coat]).course == nullptr);
     std::size_t beds = 0;
+    std::size_t lakebeds = 0;
     for (std::size_t c = first_coat; c < ops.size(); ++c) {
         const auto& coat = std::get<model::SurfacePaint>(ops[c]);
         CHECK(coat.depth == 2.0);
         CHECK(describe_material(coat.material).has_value());
         CHECK(model::is_valid(ops[c]));
-        if (coat.course != nullptr) {
-            CHECK(coat.material == riverbed);
+        if (coat.course == nullptr) {
+            CHECK(beds == 0);
+        } else if (coat.material == riverbed) {
+            CHECK(lakebeds == 0);
             ++beds;
         } else {
-            CHECK(beds == 0);
+            CHECK(coat.material == lakebed);
+            ++lakebeds;
         }
     }
     CHECK(beds == valleys);
+    CHECK(lakebeds <= oxbows);
+    INFO("oxbows " << oxbows << ", lakebeds " << lakebeds);
 
     CHECK(fingerprint(ops) ==
           fingerprint(unwrap(planet_operations(7, sized(12500.0, 1000.0), detail))));
     CHECK(fingerprint(ops) !=
           fingerprint(unwrap(planet_operations(8, sized(12500.0, 1000.0), detail))));
     INFO("fingerprint " << fingerprint(ops));
-    CHECK(fingerprint(ops) == 0xecb33cab521043cbULL);
+    CHECK(fingerprint(ops) == 0xe32e8bc8e0e192dbULL);
 
     auto bad = sized(12500.0, 1000.0);
     bad.tectonics.plates = 1;

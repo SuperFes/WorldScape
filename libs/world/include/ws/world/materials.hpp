@@ -20,6 +20,10 @@ inline constexpr terrain::MaterialId bedrock = 1;
 // The sand and gravel rivers run over; maps draw it as the water flowing over it.
 inline constexpr terrain::MaterialId riverbed =
     static_cast<terrain::MaterialId>(2 + climate::biome_count);
+// The silt still water settles over in the loops rivers abandon; maps draw it as the water
+// standing on it.
+inline constexpr terrain::MaterialId lakebed =
+    static_cast<terrain::MaterialId>(3 + climate::biome_count);
 
 struct MaterialInfo {
     std::string_view name;

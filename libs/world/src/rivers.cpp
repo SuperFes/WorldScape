@@ -68,6 +68,13 @@ constexpr std::uint64_t min_cells = 12;
 constexpr std::uint64_t max_cells = 10'000'000;
 // Rounds widening the search for the ground beside a valley as its walls widen.
 constexpr int wall_rounds = 4;
+// An abandoned channel silts up into a bowl as it ages: by the oldest the floodplain shows it has
+// all but filled, its banks built in by this fraction of its width. Water stands in it until it
+// is this old, its bed painted out to this many times the bowl's half width, frayed as a
+// riverbed's is.
+constexpr double oxbow_narrowing = 0.4;
+constexpr double still_water_age = 0.5;
+constexpr double water_widths = 1.0;
 
 // A river at one point of its course, in world metres.
 struct Station {
@@ -294,6 +301,7 @@ public:
         const Channel channel = meander_channel(axis, k);
         mark_joints(cells, axis, channel);
         emit(axis.stations(), channel.stations, k, out);
+        emit_oxbows(axis, channel.oxbows, k, out);
     }
 
 private:
@@ -301,6 +309,8 @@ private:
         std::vector<Station> stations;
         // How far down the axis each lies.
         std::vector<double> x;
+        // In the axis's frame.
+        std::vector<Oxbow> oxbows;
     };
 
     // Heights above the radius in world metres.
@@ -393,10 +403,11 @@ private:
             bends.push_back({.x = axis.along(i),
                              .wavelength = s.wavelength,
                              .angle = s.angle,
-                             .limit = std::max(limit, 0.0)});
+                             .limit = std::max(limit, 0.0),
+                           .width = 2.0 * s.channel});
         }
-        const std::vector<MeanderPoint> wander =
-            meander(bends, axis.length(), dmath::hash(meander_seed_, k));
+        Meanders meanders = meander(bends, axis.length(), dmath::hash(meander_seed_, k));
+        const std::vector<MeanderPoint>& wander = meanders.course;
         std::vector<Station> channel;
         channel.reserve(wander.size());
         for (const MeanderPoint& p : wander) {
@@ -407,24 +418,28 @@ private:
             }
             channel.push_back(s);
         }
-        double narrowest = channel.front().channel;
-        for (const Station& s : channel) {
-            narrowest = std::min(narrowest, s.channel);
+        Channel kept;
+        for (const std::size_t i : simplified(channel)) {
+            kept.stations.push_back(channel[i]);
+            kept.x.push_back(wander[i].x);
         }
+        kept.oxbows = std::move(meanders.oxbows);
+        return kept;
+    }
+
+    // The stations of a course worth keeping: within a small part of its width, or half a leaf.
+    [[nodiscard]] std::vector<std::size_t> simplified(std::span<const Station> course) const {
+        double narrowest = course.front().channel;
         std::vector<Vec3> points;
-        points.reserve(channel.size());
-        for (const Station& s : channel) {
+        points.reserve(course.size());
+        for (const Station& s : course) {
+            narrowest = std::min(narrowest, s.channel);
             points.push_back(s.direction);
         }
         const double tolerance =
             std::max(0.5 * planet_.leaf_size_m, channel_tolerance * 2.0 * narrowest) /
             planet_.radius_m;
-        Channel kept;
-        for (const std::size_t i : geodesic::simplify_path(points, tolerance)) {
-            kept.stations.push_back(channel[i]);
-            kept.x.push_back(wander[i].x);
-        }
-        return kept;
+        return geodesic::simplify_path(points, tolerance);
     }
 
     void mark_joints(const std::vector<CellId>& cells, const Axis& axis, const Channel& channel) {
@@ -518,6 +533,63 @@ private:
             .seed = dmath::hash(planet_.seed, k),
             .wavelength = wavelength,
             .octaves = detail::octaves_to_leaf(wavelength, planet_.leaf_size_m)});
+    }
+
+    // Each oxbow pressed into the floodplain as a bowl along the old channel, shallower and
+    // narrower the older it is, its ends rounded off where sediment plugged them; where water
+    // still stands its bed is painted.
+    void emit_oxbows(const Axis& axis, std::span<const Oxbow> oxbows, std::size_t k,
+                     RiverValleys& out) const {
+        for (std::size_t j = 0; j < oxbows.size(); ++j) {
+            const Oxbow& oxbow = oxbows[j];
+            std::vector<Station> loop;
+            loop.reserve(oxbow.points.size());
+            for (const MeanderPoint& p : oxbow.points) {
+                loop.push_back(axis.at(p.x, p.y));
+            }
+            const double open = 1.0 - oxbow.age;
+            const double narrowing = 1.0 - (oxbow_narrowing * oxbow.age);
+            std::vector<model::SurfacePath::Vertex> vertices;
+            std::vector<model::SurfacePath::Vertex> bed_vertices;
+            std::vector<model::HollowSection> sections;
+            for (const std::size_t i : simplified(loop)) {
+                const Station& s = loop[i];
+                const double half = s.channel * narrowing;
+                vertices.push_back({.direction = s.direction, .width = half});
+                sections.push_back({.depth = open * s.depth, .floor = 0.0});
+                bed_vertices.push_back({.direction = s.direction, .width = water_widths * half});
+            }
+            const std::size_t count = sections.size();
+            auto course = model::SurfacePath::create(std::move(vertices));
+            if (!course) {
+                continue;
+            }
+            out.oxbow_vertices += count;
+            out.oxbows.push_back(model::Hollow{
+                .course = std::make_shared<const model::SurfacePath>(std::move(*course)),
+                .sections =
+                    std::make_shared<const std::vector<model::HollowSection>>(std::move(sections)),
+                .reference_radius = planet_.radius_m,
+                .band = planet_.band_m});
+            if (oxbow.age >= still_water_age) {
+                continue;
+            }
+            auto bed_course = model::SurfacePath::create(std::move(bed_vertices));
+            if (!bed_course) {
+                continue;
+            }
+            const double wavelength = 8.0 * bed_course->max_width();
+            out.lakebeds.push_back(model::SurfacePaint{
+                .loop = nullptr,
+                .course = std::make_shared<const model::SurfacePath>(std::move(*bed_course)),
+                .material = planet_.lake_material,
+                .depth = planet_.bed_depth_m,
+                .reference_radius = planet_.radius_m,
+                .band = planet_.band_m,
+                .seed = dmath::hash(planet_.seed, k, j),
+                .wavelength = wavelength,
+                .octaves = detail::octaves_to_leaf(wavelength, planet_.leaf_size_m)});
+        }
     }
 
     const geodesic::Grid& grid_;

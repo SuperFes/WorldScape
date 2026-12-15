@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 using namespace ws::world;
@@ -15,12 +16,35 @@ namespace {
 
 constexpr double wavelength = 100.0;
 constexpr double length = 200.0 * wavelength;
+// Meanders repeat every 11 channel widths.
+constexpr double width = wavelength / 11.0;
+
+Meanders meanders(double angle, double limit, std::uint64_t seed = 7) {
+    const std::vector<MeanderStation> stations{
+        {.x = 0.0, .wavelength = wavelength, .angle = angle, .limit = limit, .width = width},
+        {.x = length, .wavelength = wavelength, .angle = angle, .limit = limit, .width = width}};
+    return meander(stations, length, seed);
+}
 
 std::vector<MeanderPoint> course(double angle, double limit, std::uint64_t seed = 7) {
-    const std::vector<MeanderStation> stations{
-        {.x = 0.0, .wavelength = wavelength, .angle = angle, .limit = limit},
-        {.x = length, .wavelength = wavelength, .angle = angle, .limit = limit}};
-    return meander(stations, length, seed);
+    return meanders(angle, limit, seed).course;
+}
+
+double distance(const MeanderPoint& a, const MeanderPoint& b) {
+    return std::hypot(b.x - a.x, b.y - a.y);
+}
+
+// Nearest any of `points` comes to any of `others`.
+double nearest(const std::vector<MeanderPoint>& points, const std::vector<MeanderPoint>& others) {
+    double least = std::numeric_limits<double>::infinity();
+    for (const MeanderPoint& p : points) {
+        for (const MeanderPoint& q : others) {
+            if (std::abs(q.x - p.x) < least) {
+                least = std::min(least, distance(p, q));
+            }
+        }
+    }
+    return least;
 }
 
 double path_length(const std::vector<MeanderPoint>& points) {
@@ -142,13 +166,13 @@ TEST_CASE("a meandering channel never strays past its limit", "[world][meander]"
 TEST_CASE("meanders follow their stations along the river", "[world][meander]") {
     // Straight in the first half, meandering in the second.
     const std::vector<MeanderStation> stations{
-        {.x = 0.0, .wavelength = wavelength, .angle = 0.0, .limit = 1000.0},
-        {.x = 0.5 * length, .wavelength = wavelength, .angle = 0.0, .limit = 1000.0},
-        {.x = 0.55 * length, .wavelength = wavelength, .angle = 1.3, .limit = 1000.0},
-        {.x = length, .wavelength = wavelength, .angle = 1.3, .limit = 1000.0}};
+        {.x = 0.0, .wavelength = wavelength, .angle = 0.0, .limit = 1000.0, .width = width},
+        {.x = 0.5 * length, .wavelength = wavelength, .angle = 0.0, .limit = 1000.0, .width = width},
+        {.x = 0.55 * length, .wavelength = wavelength, .angle = 1.3, .limit = 1000.0, .width = width},
+        {.x = length, .wavelength = wavelength, .angle = 1.3, .limit = 1000.0, .width = width}};
     double first = 0.0;
     double second = 0.0;
-    for (const MeanderPoint& p : meander(stations, length, 11)) {
+    for (const MeanderPoint& p : meander(stations, length, 11).course) {
         (p.x < 0.5 * length ? first : second) =
             std::max(p.x < 0.5 * length ? first : second, std::abs(p.y));
     }
@@ -156,14 +180,89 @@ TEST_CASE("meanders follow their stations along the river", "[world][meander]") 
     CHECK(second > 0.8 * meander_amplitude(wavelength, 1.3));
 }
 
+TEST_CASE("a meandering channel never loops back across the neck of a bend", "[world][meander]") {
+    const auto points = course(1.6, 1000.0);
+    double along = 0.0;
+    std::vector<double> s{0.0};
+    for (std::size_t i = 1; i < points.size(); ++i) {
+        along += distance(points[i - 1], points[i]);
+        s.push_back(along);
+    }
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        for (std::size_t j = i + 1; j < points.size(); ++j) {
+            if (s[j] - s[i] > 0.5 * wavelength) {
+                REQUIRE(distance(points[i], points[j]) >= 1.5 * width);
+            }
+        }
+    }
+}
+
+TEST_CASE("bends a river cut off lie across its floodplain as oxbows", "[world][meander]") {
+    const double limit = 3.0 * wavelength;
+    const Meanders m = meanders(1.2, limit);
+    REQUIRE(m.oxbows.size() > 5);
+    double previous = 0.0;
+    for (const Oxbow& oxbow : m.oxbows) {
+        REQUIRE(oxbow.points.size() > 1);
+        // Youngest first, the youngest cut off as the river took its present course.
+        CHECK(oxbow.age >= previous);
+        CHECK(oxbow.age < 1.0);
+        previous = oxbow.age;
+        // Only what the channel left of them, on the floodplain, long enough to be seen.
+        CHECK(nearest(oxbow.points, m.course) >= 1.5 * width);
+        double run = 0.0;
+        for (std::size_t i = 1; i < oxbow.points.size(); ++i) {
+            run += distance(oxbow.points[i - 1], oxbow.points[i]);
+        }
+        CHECK(run >= 0.25 * wavelength);
+        for (const MeanderPoint& p : oxbow.points) {
+            REQUIRE(std::abs(p.y) <= limit);
+        }
+    }
+    CHECK(m.oxbows.front().age < 1.0 / 12.0);
+    CHECK(m.oxbows.back().age > 0.5);
+}
+
+TEST_CASE("younger channels wear away the oxbows they pass", "[world][meander]") {
+    const Meanders m = meanders(1.4, 1000.0);
+    REQUIRE(m.oxbows.size() > 5);
+    for (std::size_t young = 0; young < m.oxbows.size(); ++young) {
+        for (std::size_t old = young + 1; old < m.oxbows.size(); ++old) {
+            REQUIRE(nearest(m.oxbows[old].points, m.oxbows[young].points) >= 1.5 * width);
+        }
+    }
+}
+
+TEST_CASE("straighter rivers cut off fewer bends", "[world][meander]") {
+    CHECK(meanders(0.3, 1000.0).oxbows.empty());
+    CHECK(meanders(0.0, 1000.0).oxbows.empty());
+    CHECK(meanders(0.8, 1000.0).oxbows.size() < meanders(1.2, 1000.0).oxbows.size());
+    // A channel of no width has no banks to close across a neck.
+    const std::vector<MeanderStation> stations{
+        {.x = 0.0, .wavelength = wavelength, .angle = 1.4, .limit = 1000.0},
+        {.x = length, .wavelength = wavelength, .angle = 1.4, .limit = 1000.0}};
+    CHECK(meander(stations, length, 7).oxbows.empty());
+}
+
 TEST_CASE("meanders are deterministic and differ by seed", "[world][meander][determinism]") {
-    const auto a = course(1.2, 1000.0, 5);
-    const auto b = course(1.2, 1000.0, 5);
+    const Meanders first = meanders(1.2, 1000.0, 5);
+    const Meanders again = meanders(1.2, 1000.0, 5);
+    const auto& a = first.course;
+    const auto& b = again.course;
     const auto c = course(1.2, 1000.0, 6);
     REQUIRE(a.size() == b.size());
     for (std::size_t i = 0; i < a.size(); ++i) {
         REQUIRE(a[i].x == b[i].x);
         REQUIRE(a[i].y == b[i].y);
+    }
+    REQUIRE(first.oxbows.size() == again.oxbows.size());
+    for (std::size_t k = 0; k < first.oxbows.size(); ++k) {
+        REQUIRE(first.oxbows[k].age == again.oxbows[k].age);
+        REQUIRE(first.oxbows[k].points.size() == again.oxbows[k].points.size());
+        for (std::size_t i = 0; i < first.oxbows[k].points.size(); ++i) {
+            REQUIRE(first.oxbows[k].points[i].x == again.oxbows[k].points[i].x);
+            REQUIRE(first.oxbows[k].points[i].y == again.oxbows[k].points[i].y);
+        }
     }
     bool differs = a.size() != c.size();
     for (std::size_t i = 0; !differs && i < a.size(); ++i) {

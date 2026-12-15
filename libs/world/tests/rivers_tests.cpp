@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 using namespace ws::world;
@@ -48,6 +49,7 @@ RiverPlanet planet() {
                        .metres_per_km = metres_per_km,
                        .detail = {{.amplitude_m = 10.0, .ramp = {}}},
                        .bed_material = 7,
+                       .lake_material = 8,
                        .bed_depth_m = 2.0,
                        .band_m = 2000.0,
                        .leaf_size_m = 0.25,
@@ -62,6 +64,23 @@ RiverValleys carve(const Island& i) {
 // Ground height above the radius under a direction, and the most detail could add.
 double ground_at(const Island& i, const ws::dmath::Vec3& direction) {
     return i.height_km[i.grid.nearest(direction)] * metres_per_km;
+}
+
+// How far a direction lies from a valley's axis, and how far its floor reaches there, in metres.
+std::pair<double, double> across_floor(const model::Valley& v, const ws::dmath::Vec3& direction) {
+    std::size_t edge = 0;
+    double nearest = 10.0;
+    for (std::size_t e = 0; e < v.course->edge_count(); ++e) {
+        const double a = v.course->edge_point(e, direction).angle;
+        if (a < nearest) {
+            nearest = a;
+            edge = e;
+        }
+    }
+    const double t = v.course->edge_point(edge, direction).along;
+    const double floor = (*v.sections)[edge].floor +
+                         (t * ((*v.sections)[edge + 1].floor - (*v.sections)[edge].floor));
+    return {nearest * radius, floor};
 }
 
 } // namespace
@@ -141,20 +160,8 @@ TEST_CASE("channels meander within their floodplains", "[world][rivers]") {
     for (std::size_t k = 0; k < r.valleys.size(); ++k) {
         const model::Valley& v = r.valleys[k];
         for (const auto& point : r.channels[k].course->vertices()) {
-            // The floor where the valley's axis passes nearest.
-            std::size_t edge = 0;
-            double nearest = 10.0;
-            for (std::size_t e = 0; e < v.course->edge_count(); ++e) {
-                const double a = v.course->edge_point(e, point.direction).angle;
-                if (a < nearest) {
-                    nearest = a;
-                    edge = e;
-                }
-            }
-            const double t = v.course->edge_point(edge, point.direction).along;
-            const double floor = (*v.sections)[edge].floor +
-                                 (t * ((*v.sections)[edge + 1].floor - (*v.sections)[edge].floor));
-            REQUIRE(nearest * radius <= floor);
+            const auto [off, floor] = across_floor(v, point.direction);
+            REQUIRE(off <= floor);
         }
     }
 }
@@ -198,6 +205,37 @@ TEST_CASE("rivers meander across gentle ground, and run straighter down steep", 
     CHECK(low > high);
 }
 
+TEST_CASE("rivers leave the bends they cut off as oxbows across their floodplains",
+          "[world][rivers]") {
+    const Island i = island();
+    const RiverValleys r = carve(i);
+    REQUIRE_FALSE(r.oxbows.empty());
+    CHECK_FALSE(r.lakebeds.empty());
+    CHECK(r.lakebeds.size() <= r.oxbows.size());
+    CHECK(r.oxbow_vertices > r.oxbows.size());
+    for (const model::Hollow& oxbow : r.oxbows) {
+        REQUIRE(model::is_valid(oxbow));
+        // Bowls along the old channels.
+        for (const model::HollowSection& section : *oxbow.sections) {
+            CHECK(section.depth > 0.0);
+            CHECK(section.floor == 0.0);
+        }
+        // On the floor of a valley.
+        for (const auto& point : oxbow.course->vertices()) {
+            bool on_floor = false;
+            for (const model::Valley& v : r.valleys) {
+                const auto [off, floor] = across_floor(v, point.direction);
+                on_floor = on_floor || off <= floor;
+            }
+            REQUIRE(on_floor);
+        }
+    }
+    for (const model::SurfacePaint& lake : r.lakebeds) {
+        CHECK(lake.material == 8);
+        CHECK(model::is_valid(lake));
+    }
+}
+
 TEST_CASE("branches join the channel of the river they flow into", "[world][rivers]") {
     const Island i = island();
     const RiverValleys r = carve(i);
@@ -224,4 +262,6 @@ TEST_CASE("river valleys are deterministic", "[world][rivers][determinism]") {
     CHECK(a.valleys == b.valleys);
     CHECK(a.channels == b.channels);
     CHECK(a.beds == b.beds);
+    CHECK(a.oxbows == b.oxbows);
+    CHECK(a.lakebeds == b.lakebeds);
 }

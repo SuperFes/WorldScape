@@ -49,6 +49,8 @@ struct RiverPlanet {
     std::vector<DetailLayer> detail;
     // What the riverbeds are painted with, how deep, and within how far of the radius.
     terrain::MaterialId bed_material = terrain::material_none;
+    // What the beds of oxbows still holding water are painted with.
+    terrain::MaterialId lake_material = terrain::material_none;
     double bed_depth_m = 1.0;
     double band_m = 1.0;
     double leaf_size_m = 1.0;
@@ -63,9 +65,14 @@ struct RiverValleys {
     std::vector<model::Valley> channels;
     // One for each valley, painting the bed the river runs over.
     std::vector<model::SurfacePaint> beds;
-    // Vertices of the valleys' courses, and of their channels'.
+    // What is left of the loops the rivers abandoned, pressed into whatever ground lies there.
+    std::vector<model::Hollow> oxbows;
+    // Painting the beds of the oxbows still holding water.
+    std::vector<model::SurfacePaint> lakebeds;
+    // Vertices of the valleys' courses, of their channels', and of the oxbows'.
     std::size_t vertices = 0;
     std::size_t channel_vertices = 0;
+    std::size_t oxbow_vertices = 0;
 };
 
 // The valleys the rivers have cut. Each river's bed falls from its source to its mouth on the
@@ -77,7 +84,10 @@ struct RiverValleys {
 // added afterwards roughens them like any other ground. Its channel, as wide as the river,
 // meanders across the floodplain, widely where the river runs gentle and hardly at all where it
 // runs steep, and cuts down through it and whatever detail rises across it, with walls as steep.
-// A branch's channel ends on the channel of the river it joins.
+// A branch's channel ends on the channel of the river it joins. Where its bends closed on
+// themselves it cut them off, and the loops it and its earlier courses abandoned lie across the
+// floodplain as oxbows, bowls along the old channel that silt up as they age: the young holding
+// still water, the oldest faint swales.
 [[nodiscard]] RiverValleys river_valleys(const RiverGround& ground, const RiverSettings& settings,
                                          const RiverPlanet& planet);
 

@@ -217,6 +217,7 @@ Result<RiverValleys> carve_rivers(std::span<const model::Operation> relief, std:
          .metres_per_km = settings.relief_m / canonical_peak_km,
          .detail = detail_layers(settings),
          .bed_material = riverbed,
+         .lake_material = lakebed,
          .bed_depth_m = settings.soil_depth_m,
          .band_m = coat_band(settings, detail, ground_range),
          .leaf_size_m = detail.leaf_size_m,
@@ -224,9 +225,10 @@ Result<RiverValleys> carve_rivers(std::span<const model::Operation> relief, std:
     log::info(
         channel(),
         "rivers on {} cells: ground read in {:.1f} s, {} valleys of {} vertices, channels of {} "
-        "vertices in {:.1f} s",
+        "vertices, {} oxbows of {} vertices in {:.1f} s",
         grid->cell_count(), ground_s, valleys.valleys.size(), valleys.vertices,
-        valleys.channel_vertices, seconds_since(started));
+        valleys.channel_vertices, valleys.oxbows.size(), valleys.oxbow_vertices,
+        seconds_since(started));
     return valleys;
 }
 
@@ -368,8 +370,10 @@ Result<std::vector<model::Operation>> planet_operations(std::uint64_t seed,
     ops.insert(ops.end(), rivers->valleys.begin(), rivers->valleys.end());
     ops.insert(ops.end(), details.begin(), details.end());
     ops.insert(ops.end(), rivers->channels.begin(), rivers->channels.end());
+    ops.insert(ops.end(), rivers->oxbows.begin(), rivers->oxbows.end());
     ops.insert(ops.end(), read->coats.paints.begin(), read->coats.paints.end());
     ops.insert(ops.end(), rivers->beds.begin(), rivers->beds.end());
+    ops.insert(ops.end(), rivers->lakebeds.begin(), rivers->lakebeds.end());
     return ops;
 }
 
