@@ -5,6 +5,7 @@ ws_add_library(world
         src/generation.cpp
         src/history.cpp
         src/map.cpp
+        src/meander.cpp
         src/materials.cpp
         src/operation_cache.cpp
         src/relief.cpp
@@ -17,6 +18,7 @@ ws_add_library(world
         ws::hydrology
         ws::image
         ws::model
+        ws::noise
         ws::spatial
         ws::tectonics
         ws::terrain
@@ -28,6 +30,7 @@ ws_add_tests(world
     tests/generation_tests.cpp
     tests/history_tests.cpp
     tests/map_tests.cpp
+    tests/meander_tests.cpp
     tests/operation_cache_tests.cpp
     tests/relief_tests.cpp
     tests/rivers_tests.cpp)
