@@ -193,8 +193,8 @@ Result<ClimateRead> coat_by_biome(std::span<const model::Operation> ops, std::ui
     return ClimateRead{.grid = std::move(*grid), .climate = climate, .coats = std::move(coats)};
 }
 
-// The valleys the rivers cut through the ground `relief` makes before detail is added, and the
-// beds they run over, draining rain from the climate's cells.
+// The valleys the rivers cut through the ground `relief` makes, before the finer detail is
+// added, and the beds they run over, draining rain from the climate's cells.
 Result<RiverValleys> carve_rivers(std::span<const model::Operation> relief, std::uint64_t seed,
                                   const GenerationSettings& settings, const StoredDetail& detail,
                                   const model::Interval& ground_range, const ClimateRead& read) {
@@ -354,10 +354,12 @@ Result<std::vector<model::Operation>> planet_operations(std::uint64_t seed,
     if (!read) {
         return std::unexpected{std::move(read.error())};
     }
-    // Rivers follow the sculpted relief. Their valleys shape it before detail roughens it, and
-    // their channels keep their beds smooth through that detail.
-    ops.resize(sculpted);
+    // Rivers drain the sculpted relief and the hills on it, gathering in the hollows between
+    // them rather than running straight down even slopes. Their valleys shape the relief before
+    // detail roughens it, and their channels keep their beds smooth through that detail.
+    ops.resize(sculpted + 1);
     auto rivers = carve_rivers(ops, seed, settings, detail, ground_range, *read);
+    ops.resize(sculpted);
     if (!rivers) {
         return std::unexpected{std::move(rivers.error())};
     }

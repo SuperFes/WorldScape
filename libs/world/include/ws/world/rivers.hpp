@@ -24,7 +24,7 @@ struct RiverSettings {
 // InvalidArgument unless the cells are a grid's and the discharge positive and finite.
 [[nodiscard]] Status validate(const RiverSettings& settings);
 
-// The ground rivers are carved into: each cell's height in canonical km above the sea, before
+// The ground rivers drain: each cell's height in canonical km above the sea, before the finer
 // detail is added, and the water running off it in mm a year.
 struct RiverGround {
     const geodesic::Grid* grid = nullptr;
