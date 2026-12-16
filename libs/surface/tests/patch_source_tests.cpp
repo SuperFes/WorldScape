@@ -103,6 +103,17 @@ TEST_CASE("a patch is built once and read after", "[surface][source]") {
     CHECK(read.mesh() == built.mesh());
 }
 
+TEST_CASE("a cell above the ground is kept empty and read back empty", "[surface][source]") {
+    auto store = unwrap(ws::terrain_store::TerrainStore::create_in_memory(planet()));
+    auto source = unwrap(PatchSource::create(store, whole_planet(), lattice(), settings()));
+    const Vec3 sky = ws::dmath::normalized(Vec3{.x = 0.3, .y = 0.5, .z = 0.8}) * (radius + 100.0);
+    const auto key =
+        unwrap(store.planet().frame.cell_at(unwrap(ws::spatial::position_from_metres(sky)), depth));
+    CHECK(unwrap(source.ground(key)).empty());
+    CHECK(unwrap(source.ground(key)).empty());
+    CHECK(source.counters().read == 1);
+}
+
 TEST_CASE("a patch from another recipe is built again", "[surface][source]") {
     auto store = unwrap(ws::terrain_store::TerrainStore::create_in_memory(planet()));
     const auto key = cell_on_ground(store, {.x = -0.6, .y = 0.1, .z = 0.4});

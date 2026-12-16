@@ -425,7 +425,8 @@ Status WorldModule::export_ground(const WorldConfig& config, log::ChannelId chan
     const dmath::SinCos lat = dmath::sincos(where.latitude_deg * radians);
     const dmath::SinCos lon = dmath::sincos(where.longitude_deg * radians);
     auto exported = world::export_ground(
-        *surface, {.x = lat.cos * lon.cos, .y = lat.cos * lon.sin, .z = lat.sin}, where.extent_m);
+        *surface, {.x = lat.cos * lon.cos, .y = lat.cos * lon.sin, .z = lat.sin}, where.extent_m,
+        config.threads);
     if (!exported) {
         return std::unexpected{std::move(exported.error())};
     }

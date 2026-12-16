@@ -12,6 +12,7 @@
 #include <ws/world/operation_cache.hpp>
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace ws::world {
@@ -35,15 +36,17 @@ public:
 
     // The ground in a cell of depth(), every edit since generation applied.
     [[nodiscard]] Result<mesh::Solid> patch(spatial::CellKey key);
+    // The ground in each of the cells, in their order, built on up to `threads` threads (zero:
+    // one per hardware thread).
+    [[nodiscard]] Result<std::vector<mesh::Solid>> patches(std::span<const spatial::CellKey> keys,
+                                                           unsigned threads);
     [[nodiscard]] std::uint8_t depth() const noexcept { return depth_; }
     // Where the ground stands along `direction`, as generated.
     [[nodiscard]] Result<dmath::Vec3> ground_point(const dmath::Vec3& direction) const;
     // The cells of depth() within `extent` metres of `point` on every axis.
     [[nodiscard]] Result<std::vector<spatial::CellKey>> cells_around(const dmath::Vec3& point,
                                                                      double extent) const;
-    [[nodiscard]] const surface::PatchSource::Counters& counters() const noexcept {
-        return source_.counters();
-    }
+    [[nodiscard]] surface::PatchSource::Counters counters() const noexcept;
     // How many operations generation recorded, which edits follow.
     [[nodiscard]] std::uint64_t generated_through() const noexcept { return generated_through_; }
 
@@ -55,13 +58,17 @@ private:
     terrain_store::TerrainStore* store_;
     model::Evaluator field_;
     surface::PatchSource source_;
+    // What sources made for other threads have done.
+    surface::PatchSource::Counters elsewhere_;
     std::uint8_t depth_ = 0;
     std::uint64_t generated_through_ = 0;
 };
 
 // The ground within `extent` metres of where it stands along `direction`, as a PLY file laid out
 // about that point and coloured as maps colour its materials.
+// Its patches are built on up to `threads` threads (zero: one per hardware thread).
 [[nodiscard]] Result<surface::Exported> export_ground(PlanetSurface& surface,
-                                                      const dmath::Vec3& direction, double extent);
+                                                      const dmath::Vec3& direction, double extent,
+                                                      unsigned threads);
 
 } // namespace ws::world

@@ -45,6 +45,14 @@ public:
         std::size_t stale = 0;
         // Edits applied.
         std::size_t edits = 0;
+
+        Counters& operator+=(const Counters& other) noexcept {
+            read += other.read;
+            built += other.built;
+            stale += other.stale;
+            edits += other.edits;
+            return *this;
+        }
     };
 
     // `field` is the generated operations made ready over every direction, from the centre to
@@ -58,6 +66,9 @@ public:
     // The ground inside the cell as generated, with every edit since applied by apply_shape().
     // Edits other than shapes added or carved are refused, as is the cell they reach.
     [[nodiscard]] Result<mesh::Solid> ground(spatial::CellKey key);
+    // A source over the same store, operations, lattice and settings for another thread, with
+    // compression contexts and counters of its own.
+    [[nodiscard]] Result<PatchSource> another() const;
     [[nodiscard]] const Counters& counters() const noexcept { return counters_; }
 
 private:

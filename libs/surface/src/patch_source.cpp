@@ -52,6 +52,10 @@ PatchSource::PatchSource(terrain_store::TerrainStore& store, model::Evaluator fi
     : store_(&store), field_(std::move(field)), lattice_(lattice), settings_(settings),
       compressor_(std::move(compressor)), decompressor_(std::move(decompressor)) {}
 
+Result<PatchSource> PatchSource::another() const {
+    return create(*store_, field_, lattice_, settings_);
+}
+
 Result<mesh::Solid> PatchSource::ground(spatial::CellKey key) {
     const spatial::OctreeFrame& frame = store_->planet().frame;
     if (!frame.accepts(key)) {
@@ -86,7 +90,9 @@ Result<mesh::Solid> PatchSource::ground(spatial::CellKey key) {
                               std::format("stored patch {} cannot be read: {}", key.to_string(),
                                           mesh.error().describe()));
         }
-        auto solid = mesh::Solid::from_mesh(*mesh);
+        // Cells wholly above the ground keep nothing.
+        auto solid = mesh->triangles.empty() ? Result<mesh::Solid>{mesh::Solid{}}
+                                             : mesh::Solid::from_mesh(*mesh);
         if (!solid) {
             return make_error(ErrorCode::Corrupt,
                               std::format("stored patch {} is no solid: {}", key.to_string(),

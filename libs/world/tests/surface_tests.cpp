@@ -10,7 +10,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstddef>
 #include <cstdint>
+#include <vector>
 
 using namespace ws::world;
 using ws::testing::unwrap;
@@ -69,10 +71,38 @@ TEST_CASE("the generated planet's ground comes in patches that edits change", "[
 
     CHECK_FALSE(surface.patch(unwrap(key.parent())));
 
-    const auto exported = unwrap(export_ground(surface, {.x = 0.3, .y = -0.4, .z = 0.8}, 1.0));
+    const auto exported = unwrap(export_ground(surface, {.x = 0.3, .y = -0.4, .z = 0.8}, 1.0, 2));
     CHECK(exported.triangles > 0);
     CHECK(exported.ply.size() > exported.triangles * 13);
-    CHECK_FALSE(export_ground(surface, {.x = 0.3, .y = -0.4, .z = 0.8}, 0.0));
+    CHECK_FALSE(export_ground(surface, {.x = 0.3, .y = -0.4, .z = 0.8}, 0.0, 2));
+}
+
+TEST_CASE("patches built on many threads are those built one at a time", "[world][surface]") {
+    auto one = store();
+    auto many = store();
+    static_cast<void>(unwrap(generate(one, test::small_planet())));
+    static_cast<void>(unwrap(generate(many, test::small_planet())));
+    OperationCache one_cache;
+    OperationCache many_cache;
+    auto alone = unwrap(PlanetSurface::open(one, one_cache, coarse));
+    auto together = unwrap(PlanetSurface::open(many, many_cache, coarse));
+    const model::Vec3 ground = unwrap(alone.ground_point({.x = -0.5, .y = 0.2, .z = 0.6}));
+    const auto cells = unwrap(alone.cells_around(ground, 20.0));
+    REQUIRE(cells.size() > 4);
+
+    const auto built = unwrap(together.patches(cells, 4));
+    REQUIRE(built.size() == cells.size());
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        CHECK(built[i].mesh() == unwrap(alone.patch(cells[i])).mesh());
+    }
+    CHECK(together.counters().built == cells.size());
+    // Built once, they are read back however many threads ask.
+    const auto read = unwrap(together.patches(cells, 3));
+    CHECK(together.counters().read == cells.size());
+    CHECK(read.front().mesh() == built.front().mesh());
+
+    std::vector<spatial::CellKey> wrong{cells.front(), unwrap(cells.front().parent())};
+    CHECK_FALSE(together.patches(wrong, 2));
 }
 
 TEST_CASE("a surface needs a generated planet and patches the octree has", "[world][surface]") {

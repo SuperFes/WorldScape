@@ -1,12 +1,15 @@
 #include <ws/world/surface.hpp>
 
+#include <ws/core/parallel.hpp>
 #include <ws/dmath/math.hpp>
 #include <ws/spatial/units.hpp>
 #include <ws/world/generation.hpp>
 #include <ws/world/materials.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <format>
+#include <mutex>
 #include <numbers>
 #include <optional>
 #include <utility>
@@ -103,6 +106,64 @@ Result<mesh::Solid> PlanetSurface::patch(spatial::CellKey key) {
     return source_.ground(key);
 }
 
+Result<std::vector<mesh::Solid>> PlanetSurface::patches(std::span<const spatial::CellKey> keys,
+                                                        unsigned threads) {
+    for (const spatial::CellKey key : keys) {
+        if (key.depth() != depth_) {
+            return make_error(ErrorCode::InvalidArgument,
+                              std::format("{} is no patch: patches are cells of depth {}",
+                                          key.to_string(), depth_));
+        }
+    }
+    // A source per thread, each taken from the pool for one patch at a time.
+    const std::size_t count = std::min<std::size_t>(resolve_threads(threads), keys.size());
+    std::vector<surface::PatchSource> idle;
+    idle.reserve(count);
+    for (std::size_t n = 0; n < count; ++n) {
+        auto source = source_.another();
+        if (!source) {
+            return std::unexpected{std::move(source.error())};
+        }
+        idle.push_back(std::move(*source));
+    }
+    std::mutex pool;
+    std::vector<mesh::Solid> out(keys.size());
+    Status built = parallel_for(keys.size(), threads, "patches", [&](std::size_t i) -> Status {
+        std::optional<surface::PatchSource> source;
+        {
+            const std::scoped_lock lock{pool};
+            if (idle.empty()) {
+                return make_error(ErrorCode::Unknown, "more patches built at once than sources");
+            }
+            source.emplace(std::move(idle.back()));
+            idle.pop_back();
+        }
+        auto patch = source->ground(keys[i]);
+        {
+            const std::scoped_lock lock{pool};
+            idle.push_back(std::move(*source));
+        }
+        if (!patch) {
+            return std::unexpected{std::move(patch.error())};
+        }
+        out[i] = std::move(*patch);
+        return {};
+    });
+    for (const surface::PatchSource& source : idle) {
+        elsewhere_ += source.counters();
+    }
+    if (!built) {
+        return std::unexpected{std::move(built.error())};
+    }
+    return out;
+}
+
+surface::PatchSource::Counters PlanetSurface::counters() const noexcept {
+    surface::PatchSource::Counters total = source_.counters();
+    total += elsewhere_;
+    return total;
+}
+
 Result<Vec3> PlanetSurface::ground_point(const Vec3& direction) const {
     const double length = dmath::length(direction);
     if (!(length > 0.0) || !std::isfinite(length)) {
@@ -142,7 +203,7 @@ Result<std::vector<spatial::CellKey>> PlanetSurface::cells_around(const Vec3& po
 }
 
 Result<surface::Exported> export_ground(PlanetSurface& surface, const Vec3& direction,
-                                        double extent) {
+                                        double extent, unsigned threads) {
     if (!(extent > 0.0) || !std::isfinite(extent)) {
         return make_error(ErrorCode::InvalidArgument,
                           std::format("no ground lies within {} m", extent));
@@ -155,15 +216,15 @@ Result<surface::Exported> export_ground(PlanetSurface& surface, const Vec3& dire
     if (!cells) {
         return std::unexpected{std::move(cells.error())};
     }
+    auto built = surface.patches(*cells, threads);
+    if (!built) {
+        return std::unexpected{std::move(built.error())};
+    }
     std::vector<mesh::TriangleMesh> patches;
-    patches.reserve(cells->size());
-    for (const spatial::CellKey key : *cells) {
-        auto patch = surface.patch(key);
-        if (!patch) {
-            return std::unexpected{std::move(patch.error())};
-        }
-        if (patch->triangle_count() > 0) {
-            patches.push_back(patch->mesh());
+    patches.reserve(built->size());
+    for (const mesh::Solid& patch : *built) {
+        if (patch.triangle_count() > 0) {
+            patches.push_back(patch.mesh());
         }
     }
     // Materials generation never lays down, such as those of edits, in magenta.
