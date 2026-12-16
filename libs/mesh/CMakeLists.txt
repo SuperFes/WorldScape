@@ -3,6 +3,7 @@ ws_add_library(mesh
         src/triangle_mesh.cpp
         src/solid.cpp
         src/simplify.cpp
+        src/sheet.cpp
     DEPENDS
         ws::core
         ws::dmath
@@ -13,4 +14,5 @@ ws_add_library(mesh
 ws_add_tests(mesh
     tests/triangle_mesh_tests.cpp
     tests/solid_tests.cpp
-    tests/simplify_tests.cpp)
+    tests/simplify_tests.cpp
+    tests/sheet_tests.cpp)
