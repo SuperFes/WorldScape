@@ -5,10 +5,12 @@
 #include <ws/dmath/math.hpp>
 #include <ws/dmath/random.hpp>
 #include <ws/dmath/vec3.hpp>
+#include <ws/model/ground.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -908,6 +910,61 @@ TEST_CASE("an uplift settled over a region bounds it by exactly its height", "[m
     const double h = std::get<Uplift>(ops[1]).height;
     CHECK(b.distance.lo == Approx(flat.distance.lo - h));
     CHECK(b.distance.hi == Approx(flat.distance.hi - h));
+}
+
+TEST_CASE("a region holds no solid above where its bounds show it clear, nor far below",
+          "[model][evaluate]") {
+    const std::vector<Operation> ops{planet(), plateau(), hills()};
+    const Interval radii{.lo = radius - 100.0, .hi = radius + 200.0};
+    const auto clear = [&](Vec3 axis, double cone, Interval within) {
+        return Evaluator(ops, Sector{.axis = axis, .cone = cone, .radii = within}, 1.0)
+            .clear_above(0.5);
+    };
+    // The highest ground in the cone, sampled across it.
+    const auto highest = [&](Vec3 axis, double cone) {
+        const Vec3 a = ws::dmath::normalized(axis);
+        const Vec3 side = ws::dmath::normalized(ws::dmath::cross(a, {.x = 0.3, .y = 1.0}));
+        const Vec3 other = ws::dmath::cross(a, side);
+        std::vector<Vec3> directions;
+        for (int i = -10; i <= 10; ++i) {
+            for (int j = -10; j <= 10; ++j) {
+                const double u = 0.1 * cone * i;
+                const double v = 0.1 * cone * j;
+                if ((u * u) + (v * v) <= cone * cone) {
+                    directions.push_back(
+                        ws::dmath::normalized(a + (side * std::tan(u)) + (other * std::tan(v))));
+                }
+            }
+        }
+        double top = 0.0;
+        for (const auto& r : ground_radii(ops, directions, radii, 1.0)) {
+            REQUIRE(r);
+            top = std::max(top, *r);
+        }
+        return top;
+    };
+    const double hills_reach = reach(hills());
+    // Over the plateau, across its edge and away from it.
+    for (const Vec3 axis : {Vec3{.z = 1.0}, Vec3{.x = 0.1, .z = 1.0}, Vec3{.x = 1.0, .z = 0.2}}) {
+        const double c = clear(axis, 0.03, radii);
+        const double top = highest(axis, 0.03);
+        CHECK(c >= top);
+        CHECK(c <= top + hills_reach + 0.5);
+    }
+    // The plateau's whole height stands under a cone inside it, and none beyond its easing.
+    const std::vector<Operation> bare{planet(), plateau()};
+    const auto bare_clear = [&](Vec3 axis) {
+        return Evaluator(bare, Sector{.axis = axis, .cone = 0.03, .radii = radii}, 1.0)
+            .clear_above(0.5);
+    };
+    CHECK(bare_clear({.z = 1.0}) == Approx(radius + 30.0).margin(0.5));
+    CHECK(bare_clear({.x = 1.0, .z = 1.0}) == Approx(radius).margin(0.5));
+    // A region wholly above the ground is clear from its innermost radius; one wholly inside it,
+    // nowhere.
+    const Interval sky{.lo = radius + 100.0, .hi = radius + 200.0};
+    CHECK(clear({.z = 1.0}, 0.03, sky) == sky.lo);
+    const Interval rock_only{.lo = radius - 100.0, .hi = radius - 50.0};
+    CHECK(clear({.z = 1.0}, 0.03, rock_only) == rock_only.hi);
 }
 
 TEST_CASE("an uplift reaches only where its loop leaves something inside", "[model][evaluate]") {

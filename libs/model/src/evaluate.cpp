@@ -313,6 +313,16 @@ Preparation prepare(const LoopView& o, const Sector& region,
         return out;
     }
     const Vec3& axis = region.axis;
+    // A region beyond the cap holding the loop and what it encloses, by more than the loop eases
+    // out past its edges, lies wholly outside it.
+    if (loop.cap_angle() < std::numbers::pi) {
+        const double easing_out = o.zone * loop.max_width() / o.reference_radius;
+        if (angle_between(axis, loop.cap_centre()) - loop.cap_angle() - cone >
+            (easing_out * (1.0 + 1e-9)) + 1e-12) {
+            out.kind = Prepared::Outside;
+            return out;
+        }
+    }
     const SurfaceLoop::Nearest from_axis = among ? loop.nearest(axis, *among) : loop.nearest(axis);
     // No point in the cone is farther than gap + cone from the loop, so its nearest edge lies
     // within gap + 2 cone of the axis.
@@ -1016,16 +1026,84 @@ double Evaluator::erosion(const Erode& o, std::uint32_t op, const Vec3& p, doubl
 }
 // NOLINTEND(misc-no-recursion)
 
+namespace {
+
+// The lowest radius from `floor` up from which the region's bounds show it clear out to its
+// outermost, to within `tolerance`, given one known clear. Searched down from that one, near which
+// it mostly lies, in steps doubling until one is not clear.
+template <typename Clear>
+double lowest_clear(double floor, double clear, double tolerance, const Clear& clear_from) {
+    if (clear_from(floor)) {
+        return floor;
+    }
+    double solid = floor;
+    double step = tolerance;
+    while (clear - step > solid) {
+        if (!clear_from(clear - step)) {
+            solid = clear - step;
+            break;
+        }
+        clear -= step;
+        step *= 2.0;
+    }
+    while (clear - solid > tolerance) {
+        const double mid = 0.5 * (solid + clear);
+        (clear_from(mid) ? clear : solid) = mid;
+    }
+    return clear;
+}
+
+} // namespace
+
+double Evaluator::clear_above(double tolerance) const {
+    return lowest_clear(sector_.radii.lo, sector_.radii.hi, tolerance, [&](double r) {
+        const Sector above{
+            .axis = sector_.axis, .cone = sector_.cone, .radii = {.lo = r, .hi = sector_.radii.hi}};
+        return bound_within(acting_within(above.radii), box_of(above), above).distance.lo > 0.0;
+    });
+}
+
+std::vector<std::optional<Interval>> Evaluator::acting_within(Interval radii) const {
+    std::vector<std::optional<Interval>> out(active_.size());
+    for (std::size_t i = active_.size(); i-- > 0;) {
+        const Active& a = active_[i];
+        const Operation& op = (*ops_)[a.op];
+        if (!reaches(op, radii)) {
+            continue;
+        }
+        out[i] = radii;
+        if (const auto lift = lift_range(op, a.loop, radii)) {
+            radii = beneath(radii, *lift, false);
+        }
+    }
+    return out;
+}
+
 FieldBound Evaluator::bound() const {
+    std::vector<std::optional<Interval>> radii;
+    radii.reserve(active_.size());
+    for (const Active& a : active_) {
+        radii.emplace_back(a.radii);
+    }
+    return bound_within(radii, box_, sector_);
+}
+
+FieldBound Evaluator::bound_within(std::span<const std::optional<Interval>> acting, const Box& box,
+                                   const Sector& sector) const {
     const double spacing = spacing_;
     FieldBound b{.distance = {.lo = far_away, .hi = far_away}, .material = terrain::material_none};
-    for (const Active& a : active_) {
+    for (std::size_t i = 0; i < active_.size(); ++i) {
+        const std::optional<Interval>& acting_radii = acting[i];
+        if (!acting_radii) {
+            continue;
+        }
+        const Active& a = active_[i];
         Interval& f = b.distance;
-        const Interval& radii = a.radii;
+        const Interval& radii = *acting_radii;
         // Where operations after this one moved the ground, the points it is read at lie in the
         // region's directions at these radii.
         const auto shape_distances = [&](const Shape& shape) {
-            return distances(shape, box_, sector_, radii);
+            return distances(shape, box, sector, radii);
         };
         std::visit(
             Overloaded{

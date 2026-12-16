@@ -64,6 +64,12 @@ public:
 
     // What operator() can give anywhere in the region.
     [[nodiscard]] FieldBound bound() const;
+    // A radius above which the region holds no solid, as far as its bounds show: never below the
+    // highest solid in it, though it may lie above, and within `tolerance` of the lowest radius
+    // the bounds can show clear. The region's innermost radius where they show it clear
+    // throughout, its outermost where they show it clear nowhere. Bounds over a wide region add
+    // up features apart from each other, so the narrower the region the closer it lies.
+    [[nodiscard]] double clear_above(double tolerance) const;
 
     // What an operation acting across a loop needs from the region: either the loop's easing or
     // fraying reaches none of it, so the whole region is inside the loop (regions wholly outside
@@ -96,6 +102,12 @@ private:
     // The region the ground lattices of the active erosions are read across.
     [[nodiscard]] Sector lattice_region(const Sector& region) const;
     [[nodiscard]] Evaluator refined(const Box& box, const Sector& sector) const;
+    // The radii each active operation is read at for points of the region's directions at
+    // `radii`, inside its own; nothing for those acting on none of them.
+    [[nodiscard]] std::vector<std::optional<Interval>> acting_within(Interval radii) const;
+    // What the active operations, read at these radii, can give anywhere in the region.
+    [[nodiscard]] FieldBound bound_within(std::span<const std::optional<Interval>> acting,
+                                          const Box& box, const Sector& sector) const;
     // The field the active operations before `end` make at p.
     [[nodiscard]] FieldSample fold(std::span<const Active> active, std::uint32_t end, const Vec3& p,
                                    double spacing) const;
