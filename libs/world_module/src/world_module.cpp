@@ -1,8 +1,10 @@
 #include <ws/world_module/world_module.hpp>
 
 #include <ws/core/assert.hpp>
+#include <ws/core/file.hpp>
 #include <ws/core/log.hpp>
 #include <ws/core/parallel.hpp>
+#include <ws/dmath/math.hpp>
 #include <ws/image/image.hpp>
 
 #include <array>
@@ -10,6 +12,7 @@
 #include <cmath>
 #include <format>
 #include <limits>
+#include <numbers>
 #include <string_view>
 #include <system_error>
 
@@ -17,9 +20,15 @@ namespace ws::world_module {
 
 namespace {
 
-constexpr std::array<std::string_view, 13> known_keys{
-    "file",         "seed",      "radius_m", "headroom_m", "leaf_size_m", "relief_m", "sea_level_m",
-    "soil_depth_m", "map_width", "threads",  "tectonics",  "climate",     "rivers"};
+constexpr std::array<std::string_view, 15> known_keys{
+    "file",      "seed",        "radius_m",     "headroom_m", "leaf_size_m",
+    "relief_m",  "sea_level_m", "soil_depth_m", "map_width",  "threads",
+    "tectonics", "climate",     "rivers",       "surface",    "export"};
+
+constexpr std::array<std::string_view, 2> surface_keys{"edge_m", "patch_size_m"};
+
+constexpr std::array<std::string_view, 4> export_keys{"latitude_deg", "longitude_deg", "extent_m",
+                                                      "file"};
 
 constexpr std::array<std::string_view, 6> tectonics_keys{"cells",
                                                          "plates",
@@ -202,6 +211,64 @@ Result<world::RiverSettings> read_rivers(const Config& section) {
     return out;
 }
 
+Result<world::SurfaceSettings> read_surface(const Config& section) {
+    auto table = section.section_or_empty("surface");
+    if (!table) {
+        return std::unexpected{std::move(table.error())};
+    }
+    if (auto known = table->check_keys(surface_keys); !known) {
+        return std::unexpected{std::move(known.error())};
+    }
+    const world::SurfaceSettings defaults;
+    Settings read{*table};
+    const world::SurfaceSettings out{
+        .edge_m = read.get_or<double>("edge_m", defaults.edge_m),
+        .patch_size_m = read.get_or<double>("patch_size_m", defaults.patch_size_m)};
+    if (auto status = read.status(); !status) {
+        return std::unexpected{std::move(status.error())};
+    }
+    // The patch size must also be a cell of the planet's octree, checked when the surface opens.
+    if (!(out.edge_m > 0.0) || !(out.patch_size_m >= 4.0 * out.edge_m) ||
+        !std::isfinite(out.patch_size_m)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::format("{}: '{}' needs a positive edge_m and a patch_size_m at "
+                                      "least four edges wide",
+                                      table->source(), table->prefix()));
+    }
+    return out;
+}
+
+Result<WorldConfig::GroundExport> read_export(const Config& section,
+                                              const engine::ModulePaths& paths) {
+    auto table = section.section_or_empty("export");
+    if (!table) {
+        return std::unexpected{std::move(table.error())};
+    }
+    if (auto known = table->check_keys(export_keys); !known) {
+        return std::unexpected{std::move(known.error())};
+    }
+    Settings read{*table};
+    WorldConfig::GroundExport out{
+        .latitude_deg = read.get_or<double>("latitude_deg", 0.0),
+        .longitude_deg = read.get_or<double>("longitude_deg", 0.0),
+        .extent_m = read.get_or<double>("extent_m", 0.0),
+        .file = std::filesystem::path{read.get_or<std::string>("file", "export/ground.ply")}};
+    if (auto status = read.status(); !status) {
+        return std::unexpected{std::move(status.error())};
+    }
+    if (!(std::abs(out.latitude_deg) <= 90.0) || !(std::abs(out.longitude_deg) <= 180.0) ||
+        !(out.extent_m >= 0.0) || !std::isfinite(out.extent_m)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::format("{}: '{}' needs latitude_deg within 90, longitude_deg "
+                                      "within 180 and extent_m not negative",
+                                      table->source(), table->prefix()));
+    }
+    if (out.file.is_relative()) {
+        out.file = (paths.var / out.file).lexically_normal();
+    }
+    return out;
+}
+
 } // namespace
 
 Result<WorldConfig> read_world_config(const Config& section, const engine::ModulePaths& paths) {
@@ -234,6 +301,14 @@ Result<WorldConfig> read_world_config(const Config& section, const engine::Modul
     if (!rivers) {
         return std::unexpected{std::move(rivers.error())};
     }
+    auto surface = read_surface(section);
+    if (!surface) {
+        return std::unexpected{std::move(surface.error())};
+    }
+    auto ground_export = read_export(section, paths);
+    if (!ground_export) {
+        return std::unexpected{std::move(ground_export.error())};
+    }
     if (seed < 0) {
         return make_error(
             ErrorCode::InvalidArgument,
@@ -263,6 +338,8 @@ Result<WorldConfig> read_world_config(const Config& section, const engine::Modul
                        .soil_depth_m = soil,
                        .climate = *climate,
                        .rivers = *rivers},
+        .surface = *surface,
+        .ground_export = std::move(*ground_export),
         .map_width = static_cast<std::uint32_t>(map_width),
         .threads = static_cast<unsigned>(threads),
     };
@@ -321,6 +398,11 @@ Status WorldModule::start(engine::ModuleContext& context) {
         log::info(context.channel(), "map drawn in {:.1f} ms on {} threads", elapsed_ms(drawing),
                   resolve_threads(config->threads));
     }
+    if (config->ground_export.extent_m > 0.0) {
+        if (auto exported = export_ground(*config, context.channel()); !exported) {
+            return std::unexpected{std::move(exported.error())};
+        }
+    }
     config_ = std::move(*config);
 
     reporter_ = &context.reporter();
@@ -329,6 +411,42 @@ Status WorldModule::start(engine::ModuleContext& context) {
             report.attach("world-map.png", map_png_);
         }
     });
+    return {};
+}
+
+Status WorldModule::export_ground(const WorldConfig& config, log::ChannelId channel) {
+    const auto started = std::chrono::steady_clock::now();
+    auto surface = world::PlanetSurface::open(*store_, *operations_, config.surface);
+    if (!surface) {
+        return std::unexpected{std::move(surface.error())};
+    }
+    const WorldConfig::GroundExport& where = config.ground_export;
+    constexpr double radians = std::numbers::pi / 180.0;
+    const dmath::SinCos lat = dmath::sincos(where.latitude_deg * radians);
+    const dmath::SinCos lon = dmath::sincos(where.longitude_deg * radians);
+    auto exported = world::export_ground(
+        *surface, {.x = lat.cos * lon.cos, .y = lat.cos * lon.sin, .z = lat.sin}, where.extent_m);
+    if (!exported) {
+        return std::unexpected{std::move(exported.error())};
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(where.file.parent_path(), ec);
+    if (ec) {
+        return make_error(
+            ErrorCode::Io,
+            std::format("cannot create {}: {}", where.file.parent_path().string(), ec.message()));
+    }
+    if (auto written = write_file(where.file, exported->ply); !written) {
+        return std::unexpected{std::move(written.error())};
+    }
+    exported->ply.clear();
+    exported_ = ExportDone{
+        .summary = std::move(*exported), .ms = elapsed_ms(started), .patches = surface->counters()};
+    log::info(channel,
+              "ground within {} m of latitude {}, longitude {} written to {} in {:.1f} ms: {} "
+              "triangles",
+              where.extent_m, where.latitude_deg, where.longitude_deg, where.file.string(),
+              exported_->ms, exported_->summary.triangles);
     return {};
 }
 
@@ -358,6 +476,21 @@ void WorldModule::report(report::Section& section) const {
     section.add("decoded operations",
                 std::format("{} kept in {} bytes, {} hits, {} misses", cached.entries, cached.bytes,
                             cached.hits, cached.misses));
+    if (exported_) {
+        const auto& e = *exported_;
+        section.add(
+            "ground export",
+            std::format(
+                "{} at latitude {}, longitude {}, within {} m: {} vertices, {} triangles, {} "
+                "joined across patches, in {:.1f} ms",
+                config_->ground_export.file.string(), config_->ground_export.latitude_deg,
+                config_->ground_export.longitude_deg, config_->ground_export.extent_m,
+                e.summary.vertices, e.summary.triangles, e.summary.joined, e.ms));
+        section.add("ground patches",
+                    std::format("{} built, {} read, {} rebuilt from another recipe, {} edits "
+                                "applied",
+                                e.patches.built, e.patches.read, e.patches.stale, e.patches.edits));
+    }
     if (map_) {
         section.add("map", std::format("{}x{} from depth {}, {} chunks read, ground {:.1f} to "
                                        "{:.1f} m, sea level {} m",

@@ -10,6 +10,7 @@ ws_add_library(world
         src/operation_cache.cpp
         src/relief.cpp
         src/rivers.cpp
+        src/surface.cpp
     DEPENDS
         ws::climate
         ws::core
@@ -17,9 +18,11 @@ ws_add_library(world
         ws::geodesic
         ws::hydrology
         ws::image
+        ws::mesh
         ws::model
         ws::noise
         ws::spatial
+        ws::surface
         ws::tectonics
         ws::terrain
         ws::terrain_store)
@@ -33,4 +36,5 @@ ws_add_tests(world
     tests/meander_tests.cpp
     tests/operation_cache_tests.cpp
     tests/relief_tests.cpp
-    tests/rivers_tests.cpp)
+    tests/rivers_tests.cpp
+    tests/surface_tests.cpp)

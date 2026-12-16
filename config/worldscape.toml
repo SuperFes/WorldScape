@@ -51,3 +51,13 @@ temperature_offset_c = 0
 [modules.world.rivers]
 cells = 163842               # resolution; cost grows with this, never with radius
 min_discharge_m3s = 150      # smallest stream kept as a river; lower makes more rivers
+
+[modules.world.surface]
+edge_m = 0.5                 # longest edge of the ground's facets
+patch_size_m = 32            # the ground is stored in cells this wide; a power of two
+
+[modules.world.export]
+extent_m = 0                 # ground written around the point at startup, as PLY for Blender; 0 for none
+latitude_deg = 0
+longitude_deg = 0
+file = "export/ground.ply"   # inside [paths].var

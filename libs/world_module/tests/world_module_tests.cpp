@@ -129,6 +129,52 @@ TEST_CASE("world config reads the climate table", "[world_module]") {
     CHECK(k.temperature_offset_c == -4.0);
 }
 
+TEST_CASE("world config reads the surface and export tables", "[world_module]") {
+    const WorldConfig c = unwrap(read_world_config(
+        world_section("seed = 4\n[modules.world.surface]\nedge_m = 0.25\npatch_size_m = 16\n"
+                      "[modules.world.export]\nlatitude_deg = 12.5\nlongitude_deg = -40\n"
+                      "extent_m = 48\nfile = \"out/here.ply\"\n"),
+        paths()));
+    CHECK(c.surface.edge_m == 0.25);
+    CHECK(c.surface.patch_size_m == 16.0);
+    CHECK(c.ground_export.latitude_deg == 12.5);
+    CHECK(c.ground_export.longitude_deg == -40.0);
+    CHECK(c.ground_export.extent_m == 48.0);
+    CHECK(c.ground_export.file == "/srv/ws/var/out/here.ply");
+
+    const WorldConfig plain = unwrap(read_world_config(world_section("seed = 4\n"), paths()));
+    CHECK(plain.ground_export.extent_m == 0.0);
+    CHECK(plain.surface.patch_size_m == 32.0);
+
+    for (const char* bad :
+         {"[modules.world.surface]\nedge_m = 0\n",
+          "[modules.world.surface]\nedge_m = 4\npatch_size_m = 8\n",
+          "[modules.world.export]\nlatitude_deg = 91\n",
+          "[modules.world.export]\nlongitude_deg = -181\n",
+          "[modules.world.export]\nextent_m = -1\n", "[modules.world.export]\nwhere = 1\n"}) {
+        CHECK_FALSE(read_world_config(world_section(std::string{"seed = 4\n"} + bad), paths()));
+    }
+}
+
+TEST_CASE("the world module writes the ground it is asked for", "[world_module]") {
+    const ws::testing::TempDir dir{"world_module_export"};
+    const ws::engine::ModulePaths here{.config_dir = dir.path(), .var = dir.path()};
+    Host h;
+    ws::engine::ModuleHost host(h.catalog, *h.logger, *h.reporter, here);
+    REQUIRE(host.start(
+        parse(config_text(std::string{small_planet} + "[modules.world.surface]\nedge_m = 2\n"
+                                                      "patch_size_m = 16\n[modules.world.export]\n"
+                                                      "latitude_deg = 30\nlongitude_deg = 60\n"
+                                                      "extent_m = 4\n"))));
+    const auto file = dir.path() / "export" / "ground.ply";
+    REQUIRE(std::filesystem::exists(file));
+    CHECK(std::filesystem::file_size(file) > 1000);
+    const std::string report = h.reporter->make("test").render();
+    CHECK(report.contains("ground export"));
+    CHECK(report.contains("built, 0 read"));
+    host.stop();
+}
+
 TEST_CASE("world config reads the tectonics table", "[world_module]") {
     const WorldConfig c = unwrap(read_world_config(
         world_section("seed = 4\n[modules.world.tectonics]\ncells = 642\nplates = 5\n"

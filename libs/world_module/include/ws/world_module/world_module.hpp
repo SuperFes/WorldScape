@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ws/core/config.hpp>
+#include <ws/core/log.hpp>
 #include <ws/core/result.hpp>
 #include <ws/engine/module.hpp>
 #include <ws/spatial/octree_frame.hpp>
@@ -8,12 +9,14 @@
 #include <ws/world/generation.hpp>
 #include <ws/world/map.hpp>
 #include <ws/world/operation_cache.hpp>
+#include <ws/world/surface.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace ws::world_module {
@@ -25,6 +28,17 @@ struct WorldConfig {
     std::uint64_t seed = 0;
     spatial::PlanetExtent extent;
     world::GenerationSettings generation;
+    // [modules.world.surface]: the ground as mesh.
+    world::SurfaceSettings surface;
+    // [modules.world.export]: ground written at startup for tools such as Blender.
+    struct GroundExport {
+        double latitude_deg = 0.0;
+        double longitude_deg = 0.0;
+        // How far around the point to write, in metres; 0 writes nothing.
+        double extent_m = 0.0;
+        // Relative paths are inside the run's var directory.
+        std::filesystem::path file;
+    } ground_export;
     // Width of the map drawn at startup and attached to reports; 0 draws none.
     std::uint32_t map_width = 0;
     // Threads for work that spreads over them; zero for one per hardware thread.
@@ -48,11 +62,20 @@ public:
     [[nodiscard]] const WorldConfig& config() const;
 
 private:
+    // Writes the ground the config names, keeping a summary for reports.
+    [[nodiscard]] Status export_ground(const WorldConfig& config, log::ChannelId channel);
+
     std::optional<WorldConfig> config_;
     std::unique_ptr<terrain_store::TerrainStore> store_;
     std::unique_ptr<world::OperationCache> operations_;
     world::Generated generated_;
     std::optional<world::Map> map_;
+    struct ExportDone {
+        surface::Exported summary;
+        double ms = 0.0;
+        surface::PatchSource::Counters patches;
+    };
+    std::optional<ExportDone> exported_;
     std::vector<std::byte> map_png_;
     report::Reporter* reporter_ = nullptr;
     report::Reporter::ProviderId provider_;

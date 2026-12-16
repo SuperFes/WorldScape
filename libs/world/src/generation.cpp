@@ -588,4 +588,41 @@ Result<Generated> generate(terrain_store::TerrainStore& store, const GenerationS
     return Generated{.created = true, .operations = ops.size()};
 }
 
+Result<std::vector<std::byte>> generation_record(terrain_store::TerrainStore& store) {
+    auto existing = store.get_planet_data(record_name);
+    if (!existing) {
+        return std::unexpected{std::move(existing.error())};
+    }
+    if (!existing->has_value()) {
+        return make_error(ErrorCode::NotFound, "the planet was never generated");
+    }
+    return std::move(**existing);
+}
+
+Result<std::uint64_t> generated_through(terrain_store::TerrainStore& store) {
+    if (auto record = generation_record(store); !record) {
+        return std::unexpected{std::move(record.error())};
+    }
+    auto latest = store.latest_edit_sequence();
+    if (!latest) {
+        return std::unexpected{std::move(latest.error())};
+    }
+    // Generated edits run from the first unbroken, so the last is found by halving.
+    std::uint64_t low = 0;
+    std::uint64_t high = *latest;
+    while (low < high) {
+        const std::uint64_t middle = low + ((high - low + 1) / 2);
+        auto edit = store.get_edit(middle);
+        if (!edit) {
+            return std::unexpected{std::move(edit.error())};
+        }
+        if (edit->has_value() && (*edit)->author == generation_author) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    return low;
+}
+
 } // namespace ws::world

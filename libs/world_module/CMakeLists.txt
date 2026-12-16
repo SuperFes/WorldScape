@@ -6,6 +6,7 @@ ws_add_library(world_module
         ws::engine
         ws::image
         ws::spatial
+        ws::surface
         ws::terrain_store
         ws::world)
 

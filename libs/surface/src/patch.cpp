@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <format>
+#include <optional>
 #include <vector>
 
 namespace ws::surface {
@@ -39,12 +40,32 @@ double nearest_radius(const model::Box& b) noexcept {
 
 } // namespace
 
+namespace {
+
+// Empty or full, for a box the field's bounds show to lie wholly above or below the ground.
+std::optional<Result<mesh::Solid>> clear_of_ground(const model::Evaluator& field,
+                                                   const model::Box& box, mesh::MaterialId cap) {
+    const model::FieldBound bound = field.within(box).bound();
+    if (bound.distance.lo > 0.0) {
+        return mesh::Solid{};
+    }
+    if (bound.distance.hi < 0.0) {
+        return mesh::Solid::box(box.min, box.max, cap);
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
 Result<mesh::Solid> ground_in_box(const model::Evaluator& field, const geodesic::Lattice& lattice,
                                   const model::Box& box, mesh::MaterialId cap) {
     const double inner = nearest_radius(box);
     if (!(inner > 0.0)) {
         return make_error(ErrorCode::InvalidArgument,
                           "a box holding the planet's centre has no ground to stand on");
+    }
+    if (auto clear = clear_of_ground(field, box, cap)) {
+        return std::move(*clear);
     }
     const std::array<Vec3, 8> corners = corners_of(box);
     double outer = 0.0;

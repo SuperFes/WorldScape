@@ -1,0 +1,180 @@
+#include <ws/world/surface.hpp>
+
+#include <ws/dmath/math.hpp>
+#include <ws/spatial/units.hpp>
+#include <ws/world/generation.hpp>
+#include <ws/world/materials.hpp>
+
+#include <cmath>
+#include <format>
+#include <numbers>
+#include <optional>
+#include <utility>
+
+namespace ws::world {
+
+using dmath::Vec3;
+
+namespace {
+
+// The depth whose cells have edges of `size` metres.
+Result<std::uint8_t> depth_for(const spatial::OctreeFrame& frame, double size) {
+    for (std::uint8_t d = 0; d <= frame.leaf_depth(); ++d) {
+        if (spatial::units_to_metres(frame.cell_edge(d)) == size) {
+            return d;
+        }
+    }
+    return make_error(ErrorCode::InvalidArgument,
+                      std::format("no cell of the planet's octree has edges of {} m", size));
+}
+
+} // namespace
+
+PlanetSurface::PlanetSurface(terrain_store::TerrainStore& store, model::Evaluator field,
+                             surface::PatchSource source, std::uint8_t depth,
+                             std::uint64_t generated_through) noexcept
+    : store_(&store), field_(std::move(field)), source_(std::move(source)), depth_(depth),
+      generated_through_(generated_through) {}
+
+Result<PlanetSurface> PlanetSurface::open(terrain_store::TerrainStore& store, OperationCache& cache,
+                                          const SurfaceSettings& settings) {
+    if (!(settings.edge_m > 0.0) || !std::isfinite(settings.edge_m)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::format("ground cannot be made of {} m facets", settings.edge_m));
+    }
+    const spatial::OctreeFrame& frame = store.planet().frame;
+    auto depth = depth_for(frame, settings.patch_size_m);
+    if (!depth) {
+        return std::unexpected{std::move(depth.error())};
+    }
+    auto record = generation_record(store);
+    if (!record) {
+        return std::unexpected{std::move(record.error())};
+    }
+    auto generation = decode_generation(*record);
+    if (!generation) {
+        return std::unexpected{std::move(generation.error())};
+    }
+    auto through = world::generated_through(store);
+    if (!through) {
+        return std::unexpected{std::move(through.error())};
+    }
+
+    auto headers = store.edit_headers_overlapping(frame.root_box(), 0);
+    if (!headers) {
+        return std::unexpected{std::move(headers.error())};
+    }
+    std::erase_if(*headers, [&](const auto& h) { return h.sequence > *through; });
+    auto ops = cache.operations(store, *headers);
+    if (!ops) {
+        return std::unexpected{std::move(ops.error())};
+    }
+    // Edits reach into the planet, so the field runs from its centre to the octree's corners.
+    const double reach = spatial::units_to_metres(frame.cell_edge(0)) * std::numbers::sqrt3 / 2.0;
+    model::Evaluator field(*ops,
+                           model::Sector{.axis = {.z = 1.0},
+                                         .cone = std::numbers::pi,
+                                         .radii = {.lo = 0.0, .hi = reach}},
+                           settings.edge_m);
+
+    auto lattice = geodesic::Lattice::create(
+        geodesic::Lattice::level_for(settings.edge_m / generation->radius_m));
+    if (!lattice) {
+        return std::unexpected{std::move(lattice.error())};
+    }
+    auto source =
+        surface::PatchSource::create(store, field, *lattice,
+                                     {.recipe = surface::patch_recipe(*record, lattice->level()),
+                                      .cap = 0,
+                                      .generated_through = *through,
+                                      .edit_edge = settings.edge_m});
+    if (!source) {
+        return std::unexpected{std::move(source.error())};
+    }
+    return PlanetSurface(store, std::move(field), std::move(*source), *depth, *through);
+}
+
+Result<mesh::Solid> PlanetSurface::patch(spatial::CellKey key) {
+    if (key.depth() != depth_) {
+        return make_error(
+            ErrorCode::InvalidArgument,
+            std::format("{} is no patch: patches are cells of depth {}", key.to_string(), depth_));
+    }
+    return source_.ground(key);
+}
+
+Result<Vec3> PlanetSurface::ground_point(const Vec3& direction) const {
+    const double length = dmath::length(direction);
+    if (!(length > 0.0) || !std::isfinite(length)) {
+        return make_error(ErrorCode::InvalidArgument, "the ground lies along no direction");
+    }
+    const Vec3 d = direction * (1.0 / length);
+    const auto radius = field_.ground(d);
+    if (!radius) {
+        return make_error(ErrorCode::NotFound,
+                          "the ground along that direction is no single height");
+    }
+    return d * *radius;
+}
+
+Result<std::vector<spatial::CellKey>> PlanetSurface::cells_around(const Vec3& point,
+                                                                  double extent) const {
+    const spatial::OctreeFrame& frame = store_->planet().frame;
+    const Vec3 half{.x = extent, .y = extent, .z = extent};
+    // Metres about the planet's centre, to positions in the world.
+    const auto place = [&](const Vec3& metres) -> std::optional<spatial::WorldPos> {
+        const auto offset = spatial::offset_from_metres(metres);
+        if (!offset) {
+            return std::nullopt;
+        }
+        return spatial::try_translate(frame.centre(), *offset);
+    };
+    const auto low = place(point - half);
+    const auto high = place(point + half);
+    if (!low || !high) {
+        return make_error(ErrorCode::OutOfRange, "the region lies outside the world");
+    }
+    const auto span = frame.overlapping({.min = *low, .max = *high}, depth_);
+    if (!span) {
+        return make_error(ErrorCode::OutOfRange, "the region lies outside the planet's octree");
+    }
+    return span->keys();
+}
+
+Result<surface::Exported> export_ground(PlanetSurface& surface, const Vec3& direction,
+                                        double extent) {
+    if (!(extent > 0.0) || !std::isfinite(extent)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::format("no ground lies within {} m", extent));
+    }
+    auto origin = surface.ground_point(direction);
+    if (!origin) {
+        return std::unexpected{std::move(origin.error())};
+    }
+    auto cells = surface.cells_around(*origin, extent);
+    if (!cells) {
+        return std::unexpected{std::move(cells.error())};
+    }
+    std::vector<mesh::TriangleMesh> patches;
+    patches.reserve(cells->size());
+    for (const spatial::CellKey key : *cells) {
+        auto patch = surface.patch(key);
+        if (!patch) {
+            return std::unexpected{std::move(patch.error())};
+        }
+        if (patch->triangle_count() > 0) {
+            patches.push_back(patch->mesh());
+        }
+    }
+    // Materials generation never lays down, such as those of edits, in magenta.
+    const surface::Palette palette = [](mesh::MaterialId material) -> surface::Colour {
+        const auto known = describe_material(material);
+        if (!known) {
+            return {255, 0, 255};
+        }
+        return {known->colour.r, known->colour.g, known->colour.b};
+    };
+    return surface::export_ply(patches, *origin, 0, palette);
+}
+
+} // namespace ws::world

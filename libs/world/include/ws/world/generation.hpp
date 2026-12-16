@@ -77,6 +77,15 @@ struct Generated {
     std::size_t operations = 0;
 };
 
+// The sequence of the last operation generation recorded: generation records every operation
+// together in an empty log, so edits made afterwards follow it. NotFound for a store never
+// generated.
+[[nodiscard]] Result<std::uint64_t> generated_through(terrain_store::TerrainStore& store);
+
+// The settings the planet in `store` was generated from, as recorded. NotFound for a store never
+// generated.
+[[nodiscard]] Result<std::vector<std::byte>> generation_record(terrain_store::TerrainStore& store);
+
 // Generates the planet into an empty store, recording its operations and the generation record
 // together. A store generated before is left as it is when the settings match, and refused
 // with InvalidArgument when they do not; a store whose history was started some other way is
