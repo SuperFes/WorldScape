@@ -135,7 +135,7 @@ TEST_CASE("creation is deterministic", "[tectonics][determinism]") {
     other.seed = 43;
     CHECK(world_hash(unwrap(Simulation::create(other))) != world_hash(a));
     INFO("hash " << std::to_string(world_hash(a)));
-    CHECK(world_hash(a) == 0x56b1bbd7d475f01eULL);
+    CHECK(world_hash(a) == 0xb34dc7ebecd2e466ULL);
 }
 
 TEST_CASE("stepping keeps the planet covered and moves the plates", "[tectonics]") {
@@ -248,5 +248,5 @@ TEST_CASE("stepping is deterministic", "[tectonics][determinism]") {
     }
     CHECK(world_hash(a) == world_hash(b));
     INFO("hash " << std::to_string(world_hash(a)));
-    CHECK(world_hash(a) == 0x9567100155683f7aULL);
+    CHECK(world_hash(a) == 0x97ea4964fd3c9c47ULL);
 }

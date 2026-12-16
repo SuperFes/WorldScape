@@ -71,6 +71,33 @@ TEST_CASE("an octave fades in as the cutoff rises", "[noise][fractal]") {
     CHECK(fbm(4, one, 12.3, -45.6, 78.9, 0.02) == full);
 }
 
+TEST_CASE("each octave is read turned away from the axes", "[noise][fractal]") {
+    // Unturned, gradient noise is zero at every integer point along an axis.
+    const Fractal one{.octaves = 1, .frequency = 1.0, .lacunarity = 2.0, .gain = 0.5};
+    int zeros = 0;
+    for (int k = 1; k <= 8; ++k) {
+        zeros += fbm(6, one, static_cast<double>(k), 0.0, 0.0) == 0.0 ? 1 : 0;
+    }
+    CHECK(zeros < 8);
+    // The origin lies on every turned lattice alike.
+    CHECK(fbm(6, six, 0.0, 0.0, 0.0) == 0.0);
+}
+
+TEST_CASE("ridged crests run just off where octaves cross zero", "[noise][fractal]") {
+    const Fractal one{.octaves = 1, .frequency = 0.37, .lacunarity = 2.0, .gain = 0.5};
+    ws::dmath::Rng rng(24);
+    for (int i = 0; i < 1'000; ++i) {
+        const double x = rng.uniform(-1e3, 1e3);
+        const double y = rng.uniform(-1e3, 1e3);
+        const double z = rng.uniform(-1e3, 1e3);
+        const double n = fbm(8, one, x, y, z);
+        const double crest = 1.0 - (std::fabs(n - 0.2) / 1.2);
+        REQUIRE(ridged(8, one, x, y, z) == crest * crest);
+    }
+    // Zero, as at every lattice point, is below a crest.
+    CHECK(ridged(8, one, 0.0, 0.0, 0.0) < 0.7);
+}
+
 TEST_CASE("invalid fractal parameters are refused", "[noise][fractal]") {
     const ws::testing::ThrowingAssertions guard;
     Fractal bad = six;
@@ -99,5 +126,5 @@ TEST_CASE("fractal noise is pinned", "[noise][fractal][determinism]") {
         h = (h ^ std::bit_cast<std::uint64_t>(ridged(9, six, x, y, z))) * 0x100000001b3ULL;
     }
     INFO("hash " << std::to_string(h));
-    CHECK(h == 0xa01ca9698a8d347dULL);
+    CHECK(h == 0x3d7c28c9457f3db9ULL);
 }

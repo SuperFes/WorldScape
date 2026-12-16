@@ -24,7 +24,8 @@ inline constexpr double no_cutoff = std::numeric_limits<double>::infinity();
 [[nodiscard]] double fbm(std::uint64_t seed, const Fractal& fractal, double x, double y, double z,
                          double cutoff = no_cutoff);
 
-// Sum of (1 - |octave|)^2: sharp crests where octaves cross zero, in [0, amplitude_bound()].
+// Sum of (1 - |octave - level| / (1 + level))^2 for a level just off zero: sharp crests along
+// where octaves cross it, in [0, amplitude_bound()].
 [[nodiscard]] double ridged(std::uint64_t seed, const Fractal& fractal, double x, double y,
                             double z, double cutoff = no_cutoff);
 
