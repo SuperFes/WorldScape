@@ -1,6 +1,7 @@
 ws_add_library(surface
     SOURCES
         src/column.cpp
+        src/edit.cpp
         src/patch.cpp
         src/patch_codec.cpp
         src/patch_source.cpp
@@ -16,6 +17,7 @@ ws_add_library(surface
 
 ws_add_tests(surface
     tests/column_tests.cpp
+    tests/edit_tests.cpp
     tests/patch_tests.cpp
     tests/patch_codec_tests.cpp
     tests/patch_source_tests.cpp)

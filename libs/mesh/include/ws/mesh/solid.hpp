@@ -35,6 +35,10 @@ public:
     [[nodiscard]] static Result<Solid> sphere(const dmath::Vec3& center, double radius,
                                               int segments, MaterialId material);
 
+    // Every point within `radius` of the segment from a to b: the hull of the spheres at its
+    // ends, so a and b may coincide.
+    [[nodiscard]] static Result<Solid> capsule(const dmath::Vec3& a, const dmath::Vec3& b,
+                                               double radius, int segments, MaterialId material);
     [[nodiscard]] Result<Solid> united(const Solid& other) const;
     [[nodiscard]] Result<Solid> subtracted(const Solid& other) const;
     [[nodiscard]] Result<Solid> intersected(const Solid& other) const;

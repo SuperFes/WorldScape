@@ -175,6 +175,25 @@ Result<Solid> Solid::sphere(const dmath::Vec3& center, double radius, int segmen
     return from_mesh(from_manifold_mesh(shape.GetMeshGL64(), material));
 }
 
+Result<Solid> Solid::capsule(const dmath::Vec3& a, const dmath::Vec3& b, double radius,
+                             int segments, MaterialId material) {
+    if (!finite(a) || !finite(b) || !std::isfinite(radius) || radius <= 0.0 || segments < 4) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "capsule needs finite ends, positive radius and at least 4 segments");
+    }
+    const manifold::Manifold ball =
+        manifold::Manifold::Sphere(radius, manifold::CircularQuality{.segments = segments});
+    // Hulled about the origin, where its precision is finest, then moved into place.
+    const manifold::Manifold shape =
+        manifold::Manifold::Hull({ball, ball.Translate(to_manifold(b - a))})
+            .Translate(to_manifold(a));
+    auto hull = finish(shape, "capsule hull");
+    if (!hull) {
+        return std::unexpected{std::move(hull.error())};
+    }
+    return from_mesh(from_manifold_mesh((*hull)->GetMeshGL64(), material));
+}
+
 Result<Solid> Solid::united(const Solid& other) const {
     return finish(*solid_ + *other.solid_, "union").transform([](auto solid) {
         return Solid{std::move(solid)};

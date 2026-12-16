@@ -23,6 +23,7 @@ using ws::testing::unwrap;
 
 constexpr MaterialId rock = 3;
 constexpr MaterialId soil = 7;
+constexpr MaterialId ore = 11;
 constexpr MaterialId cut = 11;
 
 Solid cube(const Vec3& min, const Vec3& max, MaterialId material = rock) {
@@ -80,6 +81,25 @@ TEST_CASE("primitives are closed and keep their material", "[mesh][solid]") {
     CHECK(sphere.volume() > exact * 0.95);
     check_sound(sphere);
     CHECK(materials(sphere.mesh()) == std::set<MaterialId>{soil});
+}
+
+TEST_CASE("a capsule is the hull of the balls at its ends", "[mesh][solid]") {
+    const Vec3 a{.x = 6371000.0, .y = 12.0, .z = -3.0};
+    const Vec3 b = a + Vec3{.x = 3.0, .y = 4.0};
+    const Solid capsule = unwrap(Solid::capsule(a, b, 1.5, 48, ore));
+    check_sound(capsule);
+    CHECK(materials(capsule.mesh()) == std::set<MaterialId>{ore});
+    // A cylinder 5 m long with a ball's worth of ends, inscribed so a little under.
+    const double exact = std::numbers::pi * 1.5 * 1.5 * (5.0 + (4.0 / 3.0 * 1.5));
+    CHECK(capsule.volume() < exact);
+    CHECK(capsule.volume() > exact * 0.98);
+    // Coinciding ends make a ball.
+    CHECK(unwrap(Solid::capsule(a, a, 1.5, 48, ore)).volume() ==
+          Catch::Approx(unwrap(Solid::sphere(a, 1.5, 48, ore)).volume()));
+    // The same capsule twice is the same mesh.
+    CHECK(unwrap(Solid::capsule(a, b, 1.5, 48, ore)).mesh() == capsule.mesh());
+    CHECK_FALSE(Solid::capsule(a, b, 0.0, 48, ore));
+    CHECK_FALSE(Solid::capsule(a, b, 1.0, 3, ore));
 }
 
 TEST_CASE("primitives reject degenerate input", "[mesh][solid]") {

@@ -1,13 +1,17 @@
 #include <ws/surface/patch_source.hpp>
 
 #include <ws/dmath/math.hpp>
+#include <ws/model/operation_codec.hpp>
+#include <ws/spatial/neighbours.hpp>
 #include <ws/spatial/octree_frame.hpp>
 #include <ws/spatial/units.hpp>
 #include <ws/testing/unwrap.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstddef>
+#include <tuple>
 #include <vector>
 
 using namespace ws::surface;
@@ -44,7 +48,7 @@ Evaluator whole_planet() {
     return Evaluator(operations(),
                      Sector{.axis = {.z = 1.0},
                             .cone = std::numbers::pi,
-                            .radii = {.lo = radius - 50.0, .hi = radius + 50.0}},
+                            .radii = {.lo = 0.0, .hi = radius + 50.0}},
                      1.0);
 }
 
@@ -57,6 +61,29 @@ ws::spatial::CellKey cell_on_ground(const ws::terrain_store::TerrainStore& store
     const Vec3 p = ws::dmath::normalized(direction) * radius;
     return unwrap(
         store.planet().frame.cell_at(unwrap(ws::spatial::position_from_metres(p)), depth));
+}
+
+// Records `op` in the store's edit log, bounded by everything it can change.
+std::uint64_t record(ws::terrain_store::TerrainStore& store, const Operation& op) {
+    const auto encoded = unwrap(encode(op));
+    // Clipped to the planet's octree, as an influence may reach everywhere.
+    const Box b = influence(op);
+    const double reach = 2.0 * radius;
+    const auto clip = [reach](const Vec3& p) {
+        return Vec3{.x = std::clamp(p.x, -reach, reach),
+                    .y = std::clamp(p.y, -reach, reach),
+                    .z = std::clamp(p.z, -reach, reach)};
+    };
+    const auto lo = unwrap(ws::spatial::position_from_metres(clip(b.min)));
+    const auto hi = unwrap(ws::spatial::position_from_metres(clip(b.max)));
+    return unwrap(store.append_edit({.author = 1,
+                                     .kind = static_cast<std::uint16_t>(encoded.kind),
+                                     .bounds = {.min = lo, .max = hi},
+                                     .payload = encoded.payload}));
+}
+
+PatchSource::Settings settings(std::uint64_t recipe = 7) {
+    return {.recipe = recipe, .cap = 0, .generated_through = 0, .edit_edge = 0.5};
 }
 
 } // namespace
@@ -105,4 +132,102 @@ TEST_CASE("recipes differ with what patches are built from", "[surface][source]"
     CHECK(patch_recipe(a, 15) == patch_recipe(a, 15));
     CHECK(patch_recipe(a, 15) != patch_recipe(b, 15));
     CHECK(patch_recipe(a, 15) != patch_recipe(a, 16));
+}
+
+TEST_CASE("edits recorded since a patch was stored are applied to it once", "[surface][source]") {
+    auto store = unwrap(ws::terrain_store::TerrainStore::create_in_memory(planet()));
+    auto source = unwrap(PatchSource::create(store, whole_planet(), lattice(), settings()));
+    const Vec3 up = ws::dmath::normalized({.x = 0.2, .y = 0.7, .z = 0.6});
+    const auto key = cell_on_ground(store, up);
+    const auto before = unwrap(source.ground(key));
+    const auto sequence =
+        record(store, ShapeOp{.shape = Sphere{.centre = up * radius, .radius = 3.0},
+                              .combine = Combine::Subtract});
+    const auto after = unwrap(source.ground(key));
+    CHECK(source.counters().edits == 1);
+    CHECK(after.volume() < before.volume());
+    const auto stored = unwrap(store.get_patch(key));
+    CHECK((stored.has_value() && stored->edit_sequence == sequence));
+    // Read again, nothing is applied twice.
+    CHECK(unwrap(source.ground(key)).mesh() == after.mesh());
+    CHECK(source.counters().edits == 1);
+    // Built afresh, the same edits make the same patch.
+    auto fresh = unwrap(PatchSource::create(store, whole_planet(), lattice(), settings(8)));
+    CHECK(unwrap(fresh.ground(key)).mesh() == after.mesh());
+    CHECK(fresh.counters().built == 1);
+    CHECK(fresh.counters().edits == 1);
+}
+
+TEST_CASE("neighbouring patches edited apart still meet exactly", "[surface][source]") {
+    auto store = unwrap(ws::terrain_store::TerrainStore::create_in_memory(planet()));
+    auto source = unwrap(PatchSource::create(store, whole_planet(), lattice(), settings()));
+    const Vec3 up = ws::dmath::normalized({.x = -0.3, .y = 0.2, .z = 0.9});
+    const auto a = cell_on_ground(store, up);
+    const auto b = unwrap(ws::spatial::face_neighbour(a, ws::spatial::Face::PosX));
+    std::ignore = unwrap(source.ground(a));
+    std::ignore = unwrap(source.ground(b));
+    const auto seam = unwrap(ws::spatial::relative_metres(store.planet().frame.bounds(b).min, {}));
+    const Vec3 at{.x = seam.x + 0.3, .y = (up * radius).y, .z = (up * radius).z};
+    record(store,
+           ShapeOp{.shape = Sphere{.centre = at, .radius = 4.0}, .combine = Combine::Subtract});
+    record(store, ShapeOp{.shape = Capsule{.a = at + Vec3{.x = -5.0, .z = 3.0},
+                                           .b = at + Vec3{.x = 5.0, .y = 2.0, .z = 3.0},
+                                           .radius = 1.5},
+                          .combine = Combine::Add,
+                          .material = 9});
+    const auto ma = unwrap(source.ground(a)).mesh();
+    const auto mb = unwrap(source.ground(b)).mesh();
+    CHECK(source.counters().edits == 4);
+    const auto on_seam = [&](const ws::mesh::TriangleMesh& m) {
+        std::vector<bool> shown(m.positions.size(), false);
+        for (const auto& t : m.triangles) {
+            if (t.material != 0) {
+                for (const auto c : t.corners) {
+                    shown[c] = true;
+                }
+            }
+        }
+        std::vector<Vec3> out;
+        for (std::size_t k = 0; k < m.positions.size(); ++k) {
+            if (shown[k] && m.positions[k].x == seam.x) {
+                out.push_back(m.positions[k]);
+            }
+        }
+        std::ranges::sort(out, [](const Vec3& p, const Vec3& q) {
+            return std::tie(p.y, p.z) < std::tie(q.y, q.z);
+        });
+        return out;
+    };
+    const auto sa = on_seam(ma);
+    CHECK(sa.size() > 10);
+    CHECK(sa == on_seam(mb));
+}
+
+TEST_CASE("edits a patch cannot take are refused", "[surface][source]") {
+    auto store = unwrap(ws::terrain_store::TerrainStore::create_in_memory(planet()));
+    auto source = unwrap(PatchSource::create(store, whole_planet(), lattice(), settings()));
+    const Vec3 up{.x = 1.0};
+    const auto key = cell_on_ground(store, up);
+    Displace rough = std::get<Displace>(operations()[1]);
+    rough.anchor = Anchor::Volume;
+    record(store, rough);
+    const auto ground = source.ground(key);
+    REQUIRE_FALSE(ground);
+    CHECK(ground.error().code == ws::ErrorCode::Unsupported);
+}
+
+TEST_CASE("edits up to the generation's last are not applied again", "[surface][source]") {
+    auto store = unwrap(ws::terrain_store::TerrainStore::create_in_memory(planet()));
+    const Vec3 up = ws::dmath::normalized({.y = -1.0, .z = 0.2});
+    const auto key = cell_on_ground(store, up);
+    const auto generated =
+        record(store, ShapeOp{.shape = Sphere{.centre = up * radius, .radius = 3.0},
+                              .combine = Combine::Subtract});
+    PatchSource::Settings s = settings();
+    s.generated_through = generated;
+    auto source = unwrap(PatchSource::create(store, whole_planet(), lattice(), s));
+    auto plain = unwrap(PatchSource::create(store, whole_planet(), lattice(), settings(9)));
+    const auto with = unwrap(source.ground(key));
+    CHECK(source.counters().edits == 0);
+    CHECK(unwrap(plain.ground(key)).volume() < with.volume());
 }

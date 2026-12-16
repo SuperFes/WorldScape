@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace ws::surface {
 
@@ -23,30 +24,39 @@ inline constexpr std::uint32_t patch_builder_version = 1;
                                          int lattice_level) noexcept;
 
 // The planet's ground cell by cell: read from the store when built before from the same recipe,
-// otherwise built from the operations and stored for next time. One per thread: it keeps
-// compression contexts of its own, though stores may be shared.
+// otherwise built from the generated operations; then every edit recorded since that reaches the
+// cell is applied, and the result stored for next time. One per thread: it keeps compression
+// contexts of its own, though stores may be shared.
 class PatchSource {
 public:
     struct Settings {
         std::uint64_t recipe = 0;
         // Faces where cells meet.
         mesh::MaterialId cap = 0;
+        // The edit log's last generated operation: what follows it is edited onto the patches.
+        std::uint64_t generated_through = 0;
+        // Edited shapes' facets are no longer than about this, in metres.
+        double edit_edge = 0.5;
     };
     struct Counters {
         std::size_t read = 0;
         std::size_t built = 0;
         // Stored from another recipe and built again.
         std::size_t stale = 0;
+        // Edits applied.
+        std::size_t edits = 0;
     };
 
-    // `field` must be made ready over the whole planet's ground, and outlive nothing: it is
-    // copied, sharing what it has prepared.
+    // `field` is the generated operations made ready over every direction, from the centre to
+    // above the highest ground: edits reach into the planet, where the ground beneath them is
+    // read from it. It is copied, sharing what it has prepared.
     [[nodiscard]] static Result<PatchSource> create(terrain_store::TerrainStore& store,
                                                     const model::Evaluator& field,
                                                     const geodesic::Lattice& lattice,
                                                     const Settings& settings);
 
-    // The ground inside the cell, as ground_in_box() gives it.
+    // The ground inside the cell as generated, with every edit since applied by apply_shape().
+    // Edits other than shapes added or carved are refused, as is the cell they reach.
     [[nodiscard]] Result<mesh::Solid> ground(spatial::CellKey key);
     [[nodiscard]] const Counters& counters() const noexcept { return counters_; }
 
@@ -54,6 +64,11 @@ private:
     PatchSource(terrain_store::TerrainStore& store, model::Evaluator field,
                 const geodesic::Lattice& lattice, const Settings& settings,
                 zstd::Compressor compressor, zstd::Decompressor decompressor);
+
+    // Applies the edits after `after`, up to `through`, that reach the cell; whether any did.
+    [[nodiscard]] Result<bool> edit(spatial::CellKey key, const spatial::WorldBox& cell,
+                                    const model::Box& box, mesh::Solid& patch, std::uint64_t after,
+                                    std::uint64_t through);
 
     terrain_store::TerrainStore* store_;
     model::Evaluator field_;
