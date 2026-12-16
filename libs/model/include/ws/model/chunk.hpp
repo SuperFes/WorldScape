@@ -14,7 +14,7 @@
 namespace ws::model {
 
 // Raised whenever sampling changes so that the same history gives different chunks.
-inline constexpr std::uint32_t sampler_version = 1;
+inline constexpr std::uint32_t sampler_version = 2;
 
 // Where a chunk's samples sit, in model space, and how far apart.
 struct ChunkFrame {

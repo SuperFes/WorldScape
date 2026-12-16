@@ -721,6 +721,36 @@ TEST_CASE("erosion is continuous where it moves between the points of its lattic
     CHECK(largest < 20.0 * nudge);
 }
 
+TEST_CASE("eroded ground stands at one height along each direction", "[model][evaluate]") {
+    // Deep gullies over hills cut by a gorge and a plateau, whose distances away from the ground
+    // run every way: wear read from them must still move the ground along each direction alone.
+    Erode deep = gullies();
+    deep.amplitude = 20.0;
+    const std::vector<Operation> worn{planet(), hills(), plateau(), gorge(), deep};
+    const Evaluator field(worn,
+                          Sector{.axis = {.z = 1.0},
+                                 .cone = 0.15,
+                                 .radii = {.lo = radius - 200.0, .hi = radius + 200.0}},
+                          1.0);
+    REQUIRE(field.height_field());
+    ws::dmath::Rng rng{17};
+    for (int i = 0; i < 300; ++i) {
+        const Vec3 d = ws::dmath::normalized(
+            {.x = rng.uniform(-0.12, 0.12), .y = rng.uniform(-0.12, 0.12), .z = 1.0});
+        const double g = field.ground(d).value_or(0.0);
+        REQUIRE(g > radius - 100.0);
+        // Solid below the ground and open above it, all the way through the band wear can move.
+        int crossings = 0;
+        bool solid = field(d * (g - 60.0)).distance < 0.0;
+        for (int step = -59; step <= 60; ++step) {
+            const bool now = field(d * (g + step + 0.5)).distance < 0.0;
+            crossings += now != solid ? 1 : 0;
+            solid = now;
+        }
+        REQUIRE(crossings == 1);
+    }
+}
+
 TEST_CASE("erosion is checked and knows how far it looks around", "[model][operation]") {
     CHECK(is_valid(gullies()));
     CHECK(reach(gullies()) == 4.0);

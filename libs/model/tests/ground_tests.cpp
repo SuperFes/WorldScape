@@ -277,6 +277,28 @@ TEST_CASE("spheres about the centre combine into the ground directly", "[model][
     CHECK_FALSE(ground({}));
 }
 
+TEST_CASE("a sphere holding the centre off it stands as ground along every direction",
+          "[model][ground]") {
+    const ShapeOp tilted{.shape = Sphere{.centre = {.x = 200.0, .z = -50.0}, .radius = radius},
+                         .combine = Combine::Add,
+                         .material = rock};
+    const std::vector<Operation> ops{tilted};
+    const Evaluator field(
+        ops, Sector{.axis = {.z = 1.0}, .cone = 3.0, .radii = {.lo = 0.0, .hi = 2000.0}}, 1.0);
+    REQUIRE(field.height_field());
+    ws::dmath::Rng rng{3};
+    for (int i = 0; i < 200; ++i) {
+        const Vec3 d = ws::dmath::normalized({.x = rng.uniform(-1.0, 1.0),
+                                              .y = rng.uniform(-1.0, 1.0),
+                                              .z = rng.uniform(-1.0, 1.0)});
+        const auto g = field.ground(d);
+        if (!g) {
+            continue;
+        }
+        REQUIRE(field(d * *g).distance == Approx(0.0).margin(1e-6));
+    }
+}
+
 TEST_CASE("no ground outside the region's radii", "[model][ground]") {
     const std::vector<Operation> ops = world();
     const Vec3 up{.z = 1.0};

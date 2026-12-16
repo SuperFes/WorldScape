@@ -127,7 +127,13 @@ private:
     // before it.
     [[nodiscard]] std::vector<double> acting_radii(std::span<const Active> active, const Vec3& p,
                                                    double spacing) const;
-    [[nodiscard]] double erosion(const Erode& o, std::uint32_t op, const Vec3& p,
+    // The ground along unit direction `d` made by the active operations before `end`, as ground()
+    // finds it; operations that keep no height field are passed over.
+    [[nodiscard]] std::optional<double> ground_along(std::span<const Active> active,
+                                                     std::uint32_t end, const Vec3& d,
+                                                     double spacing) const;
+    // How far the erosion raises the ground along unit direction `up`.
+    [[nodiscard]] double erosion(const Erode& o, std::uint32_t op, const Vec3& up,
                                  double spacing) const;
     struct GroundLattice;
     [[nodiscard]] double ground_height(const Erode& o, std::uint32_t op, const Vec3& q,

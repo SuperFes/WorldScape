@@ -14,6 +14,7 @@
 #include <bit>
 #include <cmath>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <numbers>
@@ -178,18 +179,6 @@ Sector checked(const Sector& s) {
     WS_ASSERT(s.radii.lo <= s.radii.hi, "a sector's radii are ordered");
     return Sector{
         .axis = s.axis * (1.0 / out), .cone = std::min(s.cone, std::numbers::pi), .radii = s.radii};
-}
-
-// A sector holding every point within `distance` of one in s.
-Sector grown(const Sector& s, double distance) noexcept {
-    Sector g = s;
-    g.radii = Interval{.lo = std::max(0.0, s.radii.lo - distance), .hi = s.radii.hi + distance};
-    // Seen from the centre, a point that far away turns by asin(distance / r), which is under
-    // twice distance / r while that is under a half.
-    const double turn = 2.0 * distance / s.radii.lo;
-    g.cone =
-        s.radii.lo > 2.0 * distance ? std::min(std::numbers::pi, s.cone + turn) : std::numbers::pi;
-    return g;
 }
 
 Interval band_weights(const Uplift& o, const Interval& r) noexcept {
@@ -838,18 +827,24 @@ std::vector<Evaluator::Active> Evaluator::prepared(const Sector& region, std::si
 }
 
 Sector Evaluator::lattice_region(const Sector& region) const {
-    // An erosion acts where the operations after it have moved the ground, and reads the field
-    // around there where the operations before it move it in turn: everywhere within how far they
-    // can all move it of the region, and how far they all look around.
-    double slack = 0.0;
-    for (const Active& a : active_) {
-        if (const auto lift = lift_range((*ops_)[a.op], a.loop, a.radii)) {
-            slack += std::max(std::abs(lift->lo), std::abs(lift->hi));
+    // An erosion reads the ground before it along the directions of its lattice about its
+    // reference sphere, wherever that ground stands: over every radius, and over directions turned
+    // from the region's as far as its lattice, and those of the erosions it reads in turn, reach.
+    double nearest = std::numeric_limits<double>::infinity();
+    for (const Operation& op : *ops_) {
+        if (const auto* e = std::get_if<Erode>(&op)) {
+            nearest = std::min(nearest, e->reference_radius);
         }
     }
-    Sector moved = region;
-    moved.radii = {.lo = std::max(0.0, region.radii.lo - slack), .hi = region.radii.hi + slack};
-    return grown(moved, lookaround_);
+    // Seen from the centre, a point that far across the sphere turns by under twice the distance
+    // over the radius while that is under a half.
+    const double cone =
+        lookaround_ < nearest / 2.0
+            ? std::min(std::numbers::pi, region.cone + (2.0 * lookaround_ / nearest))
+            : std::numbers::pi;
+    return Sector{.axis = region.axis,
+                  .cone = cone,
+                  .radii = {.lo = 0.0, .hi = std::numeric_limits<double>::infinity()}};
 }
 
 void Evaluator::prepare_all() {
@@ -953,9 +948,7 @@ std::vector<double> Evaluator::acting_radii(std::span<const Active> active, cons
                                ? unramped(o.ramp, o.reference_radius, height(o, p, spacing), at)
                                : at;
                 },
-                [&](const Erode& o) {
-                    return at - erosion(o, a.op, at == r ? p : up * at, spacing);
-                },
+                [&](const Erode& o) { return at - erosion(o, a.op, up, spacing); },
                 [&](const Hollow& o) { return at + hollow_depth(o, a.loop.edges, p, at); },
                 [&](const auto&) { return at; },
             },
@@ -984,19 +977,25 @@ FieldSample Evaluator::fold(std::span<const Active> active, std::uint32_t end, c
 
 double Evaluator::ground_height(const Erode& o, std::uint32_t op, const Vec3& q,
                                 double step) const {
-    return dmath::length(q) - fold(around_active_, op, q, step).distance - o.reference_radius;
-}
-
-double Evaluator::erosion(const Erode& o, std::uint32_t op, const Vec3& p, double spacing) const {
-    const double r = dmath::length(p);
-    const double step = erosion_step(o, spacing);
-    if (!(r > 0.0) || step == 0.0) {
+    const double r = dmath::length(q);
+    if (!(r > 0.0)) {
         return 0.0;
     }
-    // The ground before this operation, read on a lattice and smoothed between its points by a
-    // quadratic B-spline, whose slope is continuous. On ground made by raising heights the height
-    // depends on the direction alone, so a level sphere has no slope.
-    const Vec3 u = p * (1.0 / step);
+    // Where no ground has yet been made, there is nothing to wear.
+    const auto ground = ground_along(around_active_, op, q * (1.0 / r), step);
+    return ground ? *ground - o.reference_radius : 0.0;
+}
+
+double Evaluator::erosion(const Erode& o, std::uint32_t op, const Vec3& up, double spacing) const {
+    const double step = erosion_step(o, spacing);
+    if (step == 0.0) {
+        return 0.0;
+    }
+    // The height of the ground before this operation along each direction, read on a lattice
+    // about the reference sphere and smoothed between its points by a quadratic B-spline, whose
+    // slope is continuous. Read by direction alone, the wear is the same at every radius, so the
+    // ground it moves stays one height along each direction and never folds over itself.
+    const Vec3 u = up * (o.reference_radius / step);
     const auto on_lattice = [](double v) { return std::abs(v) < 0x1p52; };
     if (!on_lattice(u.x) || !on_lattice(u.y) || !on_lattice(u.z)) {
         return 0.0;
@@ -1078,7 +1077,7 @@ double Evaluator::erosion(const Erode& o, std::uint32_t op, const Vec3& p, doubl
     if (scale == 0.0) {
         return 0.0;
     }
-    const Vec3 up = p * (1.0 / r);
+    // The lattice lies on the reference sphere: its slopes are rises per metre across it.
     const Vec3 slope = rise - (up * dmath::dot(rise, up));
     const double crest =
         std::clamp((height - o.foot_height) / (o.peak_height - o.foot_height), 0.0, 1.0);
@@ -1101,8 +1100,10 @@ namespace {
 // Whether the operation leaves ground lying at one radius above each direction.
 bool keeps_height_field(const Operation& op) noexcept {
     if (const auto* o = std::get_if<ShapeOp>(&op)) {
+        // A sphere holding the centre meets every direction from it once.
         const auto* sphere = std::get_if<Sphere>(&o->shape);
-        return sphere != nullptr && sphere->centre == Vec3{} && o->blend == 0.0;
+        return sphere != nullptr && dmath::length(sphere->centre) < sphere->radius &&
+               o->blend == 0.0;
     }
     if (const auto* o = std::get_if<Displace>(&op)) {
         return o->anchor == Anchor::Surface;
@@ -1110,10 +1111,15 @@ bool keeps_height_field(const Operation& op) noexcept {
     return true;
 }
 
-// The outermost solid once a sphere about the centre is combined with ground whose outermost
-// solid is `h`.
-std::optional<double> combined(const ShapeOp& o, std::optional<double> h) {
-    const double r = std::get<Sphere>(o.shape).radius;
+// The outermost solid along unit direction `d` once a sphere holding the centre is combined with
+// ground whose outermost solid is `h`.
+std::optional<double> combined(const ShapeOp& o, const Vec3& d, std::optional<double> h) {
+    const auto& sphere = std::get<Sphere>(o.shape);
+    // Where the ray from the centre leaves the sphere.
+    const double along = dmath::dot(d, sphere.centre);
+    const double r =
+        along + std::sqrt((along * along) + ((sphere.radius * sphere.radius) -
+                                             dmath::dot(sphere.centre, sphere.centre)));
     switch (o.combine) {
     case Combine::Add:
         return h ? std::max(*h, r) : r;
@@ -1159,17 +1165,31 @@ std::optional<double> Evaluator::ground(const Vec3& direction) const {
     if (!height_field()) {
         return std::nullopt;
     }
-    const Vec3 d = dmath::normalized(direction);
+    const auto h = ground_along(active_, static_cast<std::uint32_t>(ops_->size()),
+                                dmath::normalized(direction), spacing_);
+    if (!h || *h < sector_.radii.lo || *h > sector_.radii.hi) {
+        return std::nullopt;
+    }
+    return h;
+}
+
+// Erosions read the ground before them through this, running earlier erosions in turn.
+// NOLINTBEGIN(misc-no-recursion)
+std::optional<double> Evaluator::ground_along(std::span<const Active> active, std::uint32_t end,
+                                              const Vec3& d, double spacing) const {
     WarpCache warps;
     // The outermost solid so far, from the first operation on; nothing while none is solid.
     std::optional<double> h;
-    for (const Active& a : active_) {
+    for (const Active& a : active) {
+        if (a.op >= end) {
+            break;
+        }
         const Operation& op = (*ops_)[a.op];
         if (!keeps_height_field(op)) {
             continue;
         }
         if (const auto* o = std::get_if<ShapeOp>(&op)) {
-            h = combined(*o, h);
+            h = combined(*o, d, h);
             continue;
         }
         if (!h) {
@@ -1180,20 +1200,16 @@ std::optional<double> Evaluator::ground(const Vec3& direction) const {
             Overloaded{
                 [&](const Displace& o) {
                     h = before +
-                        (height(o, d, spacing_) * ramp_scale(o.ramp, before - o.reference_radius));
+                        (height(o, d, spacing) * ramp_scale(o.ramp, before - o.reference_radius));
                 },
                 [&](const Uplift& o) {
-                    const double raise = o.height * uplift_ease(o, a.loop, d, spacing_, warps);
+                    const double raise = o.height * uplift_ease(o, a.loop, d, spacing, warps);
                     const double low = before + std::min(raise, 0.0);
                     const double high = before + std::max(raise, 0.0);
                     h = raised_to(before, {.lo = low, .hi = high},
                                   [&](double r) { return raise * band_weight(o, r); });
                 },
-                [&](const Erode& o) {
-                    const Interval lift = *lift_range(op, a.loop, a.radii);
-                    h = raised_to(before, {.lo = before + lift.lo, .hi = before + lift.hi},
-                                  [&](double r) { return erosion(o, a.op, d * r, spacing_); });
-                },
+                [&](const Erode& o) { h = before + erosion(o, a.op, d, spacing); },
                 [&](const Hollow& o) { h = hollowed(o, hollow_sink(o, a.loop.edges, d), before); },
                 [&](const Valley& o) {
                     // Ground above the top stands over the valley's cut.
@@ -1208,11 +1224,9 @@ std::optional<double> Evaluator::ground(const Vec3& direction) const {
             op);
         h = std::max(*h, 0.0);
     }
-    if (!h || *h < sector_.radii.lo || *h > sector_.radii.hi) {
-        return std::nullopt;
-    }
     return h;
 }
+// NOLINTEND(misc-no-recursion)
 
 namespace {
 

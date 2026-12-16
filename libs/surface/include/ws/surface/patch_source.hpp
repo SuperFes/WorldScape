@@ -16,7 +16,7 @@
 namespace ws::surface {
 
 // Changed whenever patches built from the same inputs would come out differently.
-inline constexpr std::uint32_t patch_builder_version = 1;
+inline constexpr std::uint32_t patch_builder_version = 2;
 
 // Names everything a patch is built from: the generation that made the operations, as its record
 // encodes it, the lattice level and the builder.
