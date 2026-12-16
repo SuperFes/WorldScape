@@ -212,9 +212,11 @@ Result<ClimateRead> coat_by_biome(std::span<const model::Operation> ops, std::ui
     return ClimateRead{.grid = std::move(*grid), .climate = climate, .coats = std::move(coats)};
 }
 
-// The valleys the rivers cut through the ground `relief` makes, before the finer detail is
-// added, and the beds they run over, draining rain from the climate's cells.
-Result<RiverValleys> carve_rivers(std::span<const model::Operation> relief, std::uint64_t seed,
+// The valleys the rivers cut through the ground `cut_into` makes, before the finer detail is
+// added, and the beds they run over, draining rain from the climate's cells over the ground
+// `relief` makes.
+Result<RiverValleys> carve_rivers(std::span<const model::Operation> relief,
+                                  std::span<const model::Operation> cut_into, std::uint64_t seed,
                                   const GenerationSettings& settings, const StoredDetail& detail,
                                   const model::Interval& ground_range, const ClimateRead& read) {
     const auto started = std::chrono::steady_clock::now();
@@ -230,7 +232,8 @@ Result<RiverValleys> carve_rivers(std::span<const model::Operation> relief, std:
         runoff[c] = hydrology::runoff_mm(here.precipitation_mm, here.mean_c);
     }
     RiverValleys valleys = river_valleys(
-        {.grid = &*grid, .height_km = height_km, .runoff_mm = runoff}, settings.rivers,
+        {.grid = &*grid, .height_km = height_km, .runoff_mm = runoff, .cut_into = cut_into},
+        settings.rivers,
         {.radius_m = settings.radius_m,
          .sea_level_m = settings.sea_level_m,
          .metres_per_km = settings.relief_m / canonical_peak_km,
@@ -395,7 +398,8 @@ Result<std::vector<model::Operation>> planet_operations(std::uint64_t seed,
     // them rather than running straight down even slopes. Their valleys shape the relief before
     // detail roughens it, and their channels keep their beds smooth through that detail.
     ops.resize(sculpted + 1);
-    auto rivers = carve_rivers(ops, seed, settings, detail, ground_range, *read);
+    auto rivers = carve_rivers(ops, std::span(ops).first(sculpted), seed, settings, detail,
+                               ground_range, *read);
     ops.resize(sculpted);
     if (!rivers) {
         return std::unexpected{std::move(rivers.error())};

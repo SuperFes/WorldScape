@@ -3,10 +3,13 @@
 #include "octaves.hpp"
 
 #include <ws/climate/climate.hpp>
+#include <ws/core/assert.hpp>
+#include <ws/core/parallel.hpp>
 #include <ws/dmath/hash.hpp>
 #include <ws/dmath/math.hpp>
 #include <ws/geodesic/contours.hpp>
 #include <ws/hydrology/drainage.hpp>
+#include <ws/model/evaluate.hpp>
 #include <ws/model/surface_loop.hpp>
 #include <ws/model/surface_path.hpp>
 #include <ws/world/meander.hpp>
@@ -17,6 +20,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <utility>
 
 namespace ws::world {
@@ -68,6 +72,10 @@ constexpr std::uint64_t min_cells = 12;
 constexpr std::uint64_t max_cells = 10'000'000;
 // Rounds widening the search for the ground beside a valley as its walls widen.
 constexpr int wall_rounds = 4;
+// How closely the ground a valley's walls must climb past is found, in canonical metres, and
+// about how many cells the ground is made ready for together while finding it.
+constexpr double crest_tolerance = 64.0;
+constexpr std::uint64_t cells_per_patch = 256;
 // An abandoned channel silts up into a bowl as it ages: by the oldest the floodplain shows it has
 // all but filled, its banks built in by this fraction of its width. Water stands in it until it
 // is this old, its bed painted out to this many times the bowl's half width, frayed as a
@@ -87,8 +95,6 @@ struct Station {
     double wavelength = 1.0;
     double reach = 0.0;
     double floor = 0.0;
-    double rise = 0.0;
-    double width = 0.0;
     // How high detail may raise the ground across the bed.
     double detail = 0.0;
 };
@@ -103,8 +109,6 @@ Station between(const Station& a, const Station& b, double t) {
             .wavelength = mix(a.wavelength, b.wavelength),
             .reach = mix(a.reach, b.reach),
             .floor = mix(a.floor, b.floor),
-            .rise = mix(a.rise, b.rise),
-            .width = mix(a.width, b.width),
             .detail = mix(a.detail, b.detail)};
 }
 
@@ -283,16 +287,10 @@ public:
           // Relief and channel sizes scale with the relief: a planet whose mountains stand an
           // eighth as tall has channels an eighth as wide and deep.
           scale_(planet.metres_per_km / 1000.0),
-          cell_angle_(
-              dmath::sqrt(4.0 * std::numbers::pi / static_cast<double>(grid_.cell_count()))),
-          top_(grid_.cell_count()),
           bed_(grid_.cell_count(), std::numeric_limits<double>::quiet_NaN()),
-          joint_(grid_.cell_count()), joined_(grid_.cell_count(), 0), beside_(grid_),
-          meander_seed_(dmath::derive(planet.seed, "rivers.meanders")) {
-        for (CellId c = 0; c < grid_.cell_count(); ++c) {
-            top_[c] = world_height(ground.height_km[c]);
-        }
-    }
+          joint_(grid_.cell_count()), joined_(grid_.cell_count(), 0), cell_reach_(reaches(grid_)),
+          widest_cell_(std::ranges::max(cell_reach_)), ceiling_(ceilings(ground.cut_into, planet)),
+          beside_(grid_), meander_seed_(dmath::derive(planet.seed, "rivers.meanders")) {}
 
     void carve(const std::vector<CellId>& cells, std::size_t k, RiverValleys& out) {
         grade(cells);
@@ -376,13 +374,6 @@ private:
             // The floodplain lies a channel's depth above the bed.
             const double plain = s.bed_radius + s.depth - planet_.radius_m;
             s.detail = detail_at(plain);
-            s.rise = 0.0;
-            s.width = s.floor + s.channel;
-            for (int round = 0; round < wall_rounds; ++round) {
-                const double reach = (s.width / planet_.radius_m) + cell_angle_;
-                s.rise = std::max(s.rise, beside_.highest(c, reach, top_) - plain);
-                s.width = s.floor + std::max(2.0 * s.rise / steepest_wall, s.channel);
-            }
         }
         return course;
     }
@@ -404,7 +395,7 @@ private:
                              .wavelength = s.wavelength,
                              .angle = s.angle,
                              .limit = std::max(limit, 0.0),
-                           .width = 2.0 * s.channel});
+                             .width = 2.0 * s.channel});
         }
         Meanders meanders = meander(bends, axis.length(), dmath::hash(meander_seed_, k));
         const std::vector<MeanderPoint>& wander = meanders.course;
@@ -468,8 +459,133 @@ private:
         }
     }
 
+    // How far each cell of the grid reaches from its centre: no farther than its farthest
+    // neighbour's centre, the cells being the regions nearer their centres than any other's.
+    [[nodiscard]] static std::vector<double> reaches(const geodesic::Grid& grid) {
+        std::vector<double> reach(grid.cell_count(), 0.0);
+        for (CellId c = 0; c < grid.cell_count(); ++c) {
+            for (const CellId e : grid.neighbours(c)) {
+                reach[c] = std::max(reach[c], model::angle_between(grid.centre(c), grid.centre(e)));
+            }
+        }
+        return reach;
+    }
+
+    // The highest the ground made by `cut_into` can lie across each cell, a cell reaching no
+    // farther from its centre than its farthest neighbour's centre. The ground is made ready for
+    // a patch of cells at a time, those within a few cells of the first not yet in a patch.
+    [[nodiscard]] std::vector<double> ceilings(std::span<const model::Operation> cut_into,
+                                               const RiverPlanet& planet) {
+        const std::size_t n = grid_.cell_count();
+        const model::Interval radii{.lo = planet.radius_m - planet.band_m,
+                                    .hi = planet.radius_m + planet.band_m};
+        const double tolerance = crest_tolerance * scale_;
+        const std::vector<double>& reach = cell_reach_;
+        const model::Evaluator whole(
+            cut_into, model::Sector{.axis = {.z = 1.0}, .cone = std::numbers::pi, .radii = radii},
+            planet.leaf_size_m);
+        const double patch = 0.5 * dmath::sqrt(static_cast<double>(cells_per_patch)) * widest_cell_;
+        struct Patch {
+            model::Sector region;
+            std::vector<CellId> cells;
+        };
+        std::vector<Patch> patches;
+        std::vector<std::uint8_t> taken(n, 0);
+        std::vector<CellId> open;
+        for (CellId first = 0; first < n; ++first) {
+            if (taken[first] != 0) {
+                continue;
+            }
+            Patch& p = patches.emplace_back(Patch{
+                .region = {.axis = grid_.centre(first), .cone = 0.0, .radii = radii}, .cells = {}});
+            open.assign(1, first);
+            taken[first] = 1;
+            while (!open.empty()) {
+                const CellId c = open.back();
+                open.pop_back();
+                p.cells.push_back(c);
+                p.region.cone = std::max(
+                    p.region.cone, model::angle_between(p.region.axis, grid_.centre(c)) + reach[c]);
+                for (const CellId e : grid_.neighbours(c)) {
+                    if (taken[e] == 0 &&
+                        model::angle_between(p.region.axis, grid_.centre(e)) <= patch) {
+                        taken[e] = 1;
+                        open.push_back(e);
+                    }
+                }
+            }
+        }
+        // Each cell's ceiling is its own whatever order they are found in.
+        std::vector<double> top(n, radii.hi);
+        const Status found = parallel_for(patches.size(), 0, "rivers", [&](std::size_t i) {
+            const Patch& p = patches[i];
+            const model::Evaluator ground = whole.within(p.region);
+            // No cell's ground lies above its patch's.
+            const model::Interval below{.lo = radii.lo, .hi = ground.clear_above(tolerance)};
+            for (const CellId c : p.cells) {
+                top[c] = ground
+                             .within(model::Sector{
+                                 .axis = grid_.centre(c), .cone = reach[c], .radii = below})
+                             .clear_above(tolerance);
+            }
+            return Status{};
+        });
+        WS_ASSERT(found.has_value(), "finding ceilings never fails");
+        return top;
+    }
+
+    // The highest the ground the valleys cut into can lie anywhere within `angle` of a direction.
+    [[nodiscard]] double crest(const Vec3& direction, double angle) {
+        const CellId from = grid_.nearest(direction);
+        // Every cell reaching into the cap has its centre within its own reach of it.
+        const double around =
+            angle + model::angle_between(direction, grid_.centre(from)) + widest_cell_;
+        return beside_.highest(from, around, ceiling_);
+    }
+
+    // Raises each section's walls past the highest ground they could meet, and gives the width
+    // they need. A wall stands no steeper than the steepest where it can, widening as it climbs;
+    // the ground is searched wherever the arcs either side of a station reach, so wherever a
+    // valley ends at its width the ground beside lies no higher than its walls.
+    [[nodiscard]] std::vector<double> walls(std::span<const Station> stations,
+                                            std::span<model::ValleySection> sections) {
+        const std::size_t m = stations.size();
+        std::vector<double> gap(m, 0.0);
+        for (std::size_t i = 0; i + 1 < m; ++i) {
+            const double d = model::angle_between(stations[i].direction, stations[i + 1].direction);
+            gap[i] = std::max(gap[i], d);
+            gap[i + 1] = d;
+        }
+        std::vector<double> widths(m);
+        for (std::size_t i = 0; i < m; ++i) {
+            const Station& s = stations[i];
+            model::ValleySection& section = sections[i];
+            widths[i] = s.floor + s.channel;
+            for (int round = 0; round < wall_rounds; ++round) {
+                const double top = crest(s.direction, (widths[i] / planet_.radius_m) + gap[i]);
+                if (!(top - section.bed_radius > section.rise)) {
+                    break;
+                }
+                section.rise = top - section.bed_radius;
+                widths[i] = s.floor + std::max(2.0 * section.rise / steepest_wall, s.channel);
+            }
+        }
+        // Each arc's walls reach as wide as the wider of its ends: both ends climb past what
+        // either could meet.
+        for (std::size_t i = 0; i < m; ++i) {
+            const double widest =
+                std::max({widths[i], widths[i == 0 ? 0 : i - 1], widths[std::min(i + 1, m - 1)]});
+            if (widest > widths[i]) {
+                const double top =
+                    crest(stations[i].direction, (widest / planet_.radius_m) + gap[i]);
+                sections[i].rise = std::max(sections[i].rise, top - sections[i].bed_radius);
+            }
+        }
+        return widths;
+    }
+
     void emit(std::span<const Station> stations, std::span<const Station> channel, std::size_t k,
-              RiverValleys& out) const {
+              RiverValleys& out) {
         std::vector<model::SurfacePath::Vertex> valley_vertices;
         std::vector<model::ValleySection> sections;
         valley_vertices.reserve(stations.size());
@@ -478,9 +594,12 @@ private:
         double plain = std::numeric_limits<double>::infinity();
         for (const Station& s : stations) {
             plain = std::min(plain, s.bed_radius + s.depth);
-            valley_vertices.push_back({.direction = s.direction, .width = s.width});
-            sections.push_back({.bed_radius = plain, .floor = s.floor, .rise = s.rise});
-            top_radius = std::max(top_radius, plain + s.rise);
+            sections.push_back({.bed_radius = plain, .floor = s.floor, .rise = 0.0});
+        }
+        const std::vector<double> widths = walls(stations, sections);
+        for (std::size_t i = 0; i < stations.size(); ++i) {
+            valley_vertices.push_back({.direction = stations[i].direction, .width = widths[i]});
+            top_radius = std::max(top_radius, sections[i].bed_radius + sections[i].rise);
         }
         std::vector<model::SurfacePath::Vertex> channel_vertices;
         std::vector<model::SurfacePath::Vertex> bed_vertices;
@@ -596,12 +715,15 @@ private:
     const hydrology::Drainage& drainage_;
     const RiverPlanet& planet_;
     double scale_;
-    double cell_angle_;
-    std::vector<double> top_;
     std::vector<double> bed_;
     // Where each river's channel passes its cells, for the branches that join it there.
     std::vector<Vec3> joint_;
     std::vector<std::uint8_t> joined_;
+    // How far each cell reaches from its centre, and the farthest any does; across each cell,
+    // the highest the ground the valleys cut into can lie.
+    std::vector<double> cell_reach_;
+    double widest_cell_;
+    std::vector<double> ceiling_;
     Neighbourhood beside_;
     std::uint64_t meander_seed_;
 };

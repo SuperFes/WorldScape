@@ -30,6 +30,9 @@ struct RiverGround {
     const geodesic::Grid* grid = nullptr;
     std::span<const double> height_km;
     std::span<const double> runoff_mm;
+    // The operations making the ground the valleys cut into: their walls climb past it wherever
+    // they reach.
+    std::span<const model::Operation> cut_into;
 };
 
 // A layer of detail added over the ground: raising it by up to `amplitude_m`, scaled by its ramp

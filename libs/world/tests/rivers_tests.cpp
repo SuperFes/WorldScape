@@ -1,12 +1,18 @@
 #include <ws/world/rivers.hpp>
 
 #include <ws/dmath/math.hpp>
+#include <ws/model/ground.hpp>
+#include <ws/model/shape.hpp>
 #include <ws/testing/unwrap.hpp>
+#include <ws/world/relief.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <memory>
+#include <numbers>
 #include <utility>
 #include <vector>
 
@@ -26,19 +32,60 @@ struct Island {
     Grid grid;
     std::vector<double> height_km;
     std::vector<double> runoff_mm;
+    // The island sculpted from its heights.
+    std::vector<model::Operation> ground;
 };
 
-// A round island rising to 3 km, its flanks gentle near the shore and steep near the top.
+// A knoll `angle` radians across about `top`, as an uplift raising the ground `height` metres.
+model::Uplift knoll(const ws::dmath::Vec3& top, double angle, double height) {
+    const ws::dmath::Vec3 east = ws::dmath::normalized(ws::dmath::cross({.z = 1.0}, top));
+    const ws::dmath::Vec3 north = ws::dmath::cross(top, east);
+    std::vector<model::SurfaceLoop::Vertex> ring;
+    constexpr int sides = 12;
+    for (int i = 0; i < sides; ++i) {
+        const double around = 2.0 * std::numbers::pi * i / sides;
+        ring.push_back(
+            {.direction = ws::dmath::normalized(
+                 (top * std::cos(angle)) +
+                 (((east * std::cos(around)) + (north * std::sin(around))) * std::sin(angle))),
+             .width = 10.0});
+    }
+    return model::Uplift{.loop = std::make_shared<const model::SurfaceLoop>(
+                             unwrap(model::SurfaceLoop::create(std::move(ring)))),
+                         .height = height,
+                         .reference_radius = radius,
+                         .band = 1000.0};
+}
+
+// A round island rising to 3 km, its flanks gentle near the shore and steep near the top, the
+// ground the rivers cut into dotted with knolls too small for its cells to show.
 Island island() {
     Island i{.grid = unwrap(Grid::create(Grid::frequency_for_cells(10242))),
              .height_km = {},
-             .runoff_mm = {}};
+             .runoff_mm = {},
+             .ground = {}};
     const ws::dmath::Vec3 top{.z = 1.0};
     for (CellId c = 0; c < i.grid.cell_count(); ++c) {
         const double up = ws::dmath::dot(i.grid.centre(c), top);
         const double t = (up - 0.6) / 0.4;
         i.height_km.push_back(t < 0.0 ? (6.0 * t) - 0.2 : 3.0 * t * t * t);
         i.runoff_mm.push_back(900.0);
+    }
+    const Relief relief =
+        sculpted_relief(i.grid, i.height_km, radius, metres_per_km * canonical_peak_km, 0.0);
+    i.ground.emplace_back(model::ShapeOp{
+        .shape = model::Sphere{.centre = {}, .radius = radius + relief.base_height_m},
+        .combine = model::Combine::Add,
+        .material = 1});
+    i.ground.insert(i.ground.end(), relief.uplifts.begin(), relief.uplifts.end());
+    constexpr int knolls = 400;
+    for (int k = 0; k < knolls; ++k) {
+        // Spread evenly over the island's top, from the pole down to its shore.
+        const double up = 1.0 - (0.4 * (k + 0.5) / knolls);
+        const double around = k * std::numbers::pi * (3.0 - std::sqrt(5.0));
+        const double out = std::sqrt(1.0 - (up * up));
+        i.ground.emplace_back(knoll(
+            {.x = out * std::cos(around), .y = out * std::sin(around), .z = up}, 0.004, 40.0));
     }
     return i;
 }
@@ -57,8 +104,9 @@ RiverPlanet planet() {
 }
 
 RiverValleys carve(const Island& i) {
-    return river_valleys({.grid = &i.grid, .height_km = i.height_km, .runoff_mm = i.runoff_mm},
-                         {.cells = i.grid.cell_count(), .min_discharge_m3s = 2000.0}, planet());
+    return river_valleys(
+        {.grid = &i.grid, .height_km = i.height_km, .runoff_mm = i.runoff_mm, .cut_into = i.ground},
+        {.cells = i.grid.cell_count(), .min_discharge_m3s = 2000.0}, planet());
 }
 
 // Ground height above the radius under a direction, and the most detail could add.
@@ -152,6 +200,49 @@ TEST_CASE("rivers cut valleys falling to the sea, deepest through high ground", 
     REQUIRE(high > 0);
     REQUIRE(low > 0);
     CHECK(high_cut / static_cast<double>(high) > 4.0 * (low_cut / static_cast<double>(low)));
+}
+
+TEST_CASE("valley walls climb past the ground wherever the valleys end", "[world][rivers]") {
+    const Island i = island();
+    const RiverValleys r = carve(i);
+    REQUIRE(!r.valleys.empty());
+    std::vector<ws::dmath::Vec3> edges;
+    std::vector<double> tops;
+    for (const model::Valley& v : r.valleys) {
+        const model::SurfacePath& course = *v.course;
+        const auto vertices = course.vertices();
+        const auto& sections = *v.sections;
+        for (std::size_t e = 0; e < course.edge_count(); ++e) {
+            const ws::dmath::Vec3 a = vertices[e].direction;
+            const ws::dmath::Vec3 b = vertices[e + 1].direction;
+            const ws::dmath::Vec3 normal = ws::dmath::normalized(ws::dmath::cross(a, b));
+            for (const double t : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+                const ws::dmath::Vec3 on = ws::dmath::normalized((a * (1.0 - t)) + (b * t));
+                const double angle = 0.999 * course.width_at(e, t) / radius;
+                for (const double side : {-1.0, 1.0}) {
+                    const ws::dmath::Vec3 q = ws::dmath::normalized(
+                        (on * std::cos(angle)) + (normal * (side * std::sin(angle))));
+                    const auto at = course.edge_point(e, q);
+                    if (!(at.angle * radius < course.width_at(e, at.along))) {
+                        continue;
+                    }
+                    const auto lerp = [&](double from, double to) {
+                        return from + (at.along * (to - from));
+                    };
+                    edges.push_back(q);
+                    tops.push_back(lerp(sections[e].bed_radius, sections[e + 1].bed_radius) +
+                                   lerp(sections[e].rise, sections[e + 1].rise));
+                }
+            }
+        }
+    }
+    REQUIRE(edges.size() > 100);
+    const auto ground =
+        model::ground_radii(i.ground, edges, {.lo = radius - 2000.0, .hi = radius + 2000.0}, 1.0);
+    for (std::size_t n = 0; n < edges.size(); ++n) {
+        REQUIRE(ground[n].has_value());
+        CHECK(ground[n].value_or(radius) <= tops[n] + 0.5);
+    }
 }
 
 TEST_CASE("channels meander within their floodplains", "[world][rivers]") {
