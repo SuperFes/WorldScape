@@ -93,3 +93,37 @@ else()
     endif()
     target_link_libraries(ws_ext_sqlite3 INTERFACE ws_sqlite3_amalgamation)
 endif()
+
+# Manifold: Apache-2.0. Robust mesh booleans with guaranteed manifold output; edits to the world's
+# solids go through it. Sequential only: results must not depend on thread scheduling.
+CPMAddPackage(
+    NAME manifold
+    URL https://github.com/elalish/manifold/archive/refs/tags/v4.0.0.tar.gz
+    URL_HASH SHA256=9de660d74004d2fd0ee13f5c05638069130e3ca9afc4ef75d2089283788ab13e
+    VERSION 4.0.0
+    SYSTEM YES
+    EXCLUDE_FROM_ALL YES
+    OPTIONS
+        "BUILD_SHARED_LIBS OFF"
+        "MANIFOLD_PAR OFF"
+        "MANIFOLD_TEST OFF"
+        "MANIFOLD_CBIND OFF"
+        "MANIFOLD_PYBIND OFF"
+        "MANIFOLD_DOWNLOADS OFF"
+        "MANIFOLD_NO_IOSTREAM ON")
+add_library(ws_ext_manifold INTERFACE)
+target_link_libraries(ws_ext_manifold INTERFACE manifold)
+
+# meshoptimizer: MIT. Level-of-detail simplification and mesh-shader clusters.
+CPMAddPackage(
+    NAME meshoptimizer
+    URL https://github.com/zeux/meshoptimizer/archive/refs/tags/v1.3.tar.gz
+    URL_HASH SHA256=ca4f47d451201593904b9e3067fa54b65db94bc34ab5173864950862b748a145
+    VERSION 1.3
+    SYSTEM YES
+    EXCLUDE_FROM_ALL YES
+    OPTIONS
+        "MESHOPT_BUILD_SHARED_LIBS OFF"
+        "MESHOPT_INSTALL OFF")
+add_library(ws_ext_meshoptimizer INTERFACE)
+target_link_libraries(ws_ext_meshoptimizer INTERFACE meshoptimizer)
