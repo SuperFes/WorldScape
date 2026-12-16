@@ -53,6 +53,10 @@ constexpr double fine_reliefs = 0.02;
 // reliefs and longest wavelength in the simulation's cells.
 constexpr double mountain_reliefs = 0.12;
 constexpr double mountain_wavelength_cells = 3.0;
+// Crests wander by this fraction of their wavelength, over twice it, so they bend as they run.
+constexpr double crest_warp = 0.35;
+constexpr double crest_warp_wavelength = 2.0;
+constexpr int crest_warp_octaves = 3;
 // Gullies worn into every slope below what the simulation resolves: their depth in reliefs, the
 // longest in the simulation's cells, and the slope on which they fully form.
 constexpr double gully_reliefs = 0.06;
@@ -367,6 +371,10 @@ Result<std::vector<model::Operation>> planet_operations(std::uint64_t seed,
               detail::octaves_to_leaf(crests, leaf_size_m));
     mountains.pattern = model::Pattern::Ridged;
     mountains.ramp = ramp_of(settings, mountains_by_height);
+    mountains.warp = {.seed = dmath::derive(seed, "world.detail.mountains.warp"),
+                      .amplitude = crest_warp * crests,
+                      .wavelength = crest_warp_wavelength * crests,
+                      .octaves = crest_warp_octaves};
     details.emplace_back(std::move(mountains));
     const double fine = 0.01 * r;
     details.emplace_back(layer("world.detail.fine", fine, fine_reliefs * settings.relief_m,

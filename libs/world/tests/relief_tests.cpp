@@ -174,5 +174,5 @@ TEST_CASE("sculpted relief is deterministic", "[world][relief][determinism]") {
         }
     }
     INFO("hash " << h);
-    CHECK(h == 0x9b65695e23426d9fULL);
+    CHECK(h == 0x19f9c1cae1484862ULL);
 }
