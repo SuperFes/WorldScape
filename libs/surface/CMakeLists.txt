@@ -2,13 +2,20 @@ ws_add_library(surface
     SOURCES
         src/column.cpp
         src/patch.cpp
+        src/patch_codec.cpp
+        src/patch_source.cpp
     DEPENDS
         ws::core
         ws::dmath
         ws::geodesic
         ws::mesh
-        ws::model)
+        ws::model
+        ws::spatial
+        ws::terrain_store
+        ws::zstd)
 
 ws_add_tests(surface
     tests/column_tests.cpp
-    tests/patch_tests.cpp)
+    tests/patch_tests.cpp
+    tests/patch_codec_tests.cpp
+    tests/patch_source_tests.cpp)

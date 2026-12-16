@@ -73,10 +73,23 @@ struct EditHeader {
 
 inline constexpr std::size_t max_edit_payload = std::size_t{1} << 20;
 
+// A cell's ground as the surface layer stores it, its encoding opaque here.
+struct StoredPatch {
+    spatial::CellKey key;
+    // Names everything the patch was generated from; one generated otherwise must be rebuilt.
+    std::uint64_t recipe = 0;
+    // Every edit up to this sequence is applied to it.
+    std::uint64_t edit_sequence = 0;
+    // Initialized explicitly so designated initializers may leave it out.
+    std::vector<std::byte> data{}; // NOLINT(readability-redundant-member-init)
+    friend bool operator==(const StoredPatch&, const StoredPatch&) = default;
+};
+
 struct StoreStats {
     std::int64_t schema_version = 0;
     std::int64_t chunk_count = 0;
     std::int64_t edit_count = 0;
+    std::int64_t patch_count = 0;
     // Size of the database itself, excluding the write-ahead log.
     std::int64_t database_bytes = 0;
 };
@@ -121,6 +134,12 @@ public:
     [[nodiscard]] Result<std::vector<spatial::CellKey>> chunks_within(spatial::CellKey region,
                                                                       std::uint8_t depth);
 
+    // Inserts or replaces the cell's ground. Keys must be cells of this planet's frame.
+    [[nodiscard]] Status put_patch(const StoredPatch& patch);
+    // nullopt when the cell's ground was never stored.
+    [[nodiscard]] Result<std::optional<StoredPatch>> get_patch(spatial::CellKey key);
+    // Whether there was a patch to erase.
+    [[nodiscard]] Result<bool> erase_patch(spatial::CellKey key);
     // Appends to the edit log and returns the new edit's sequence. The bounds must be non-empty
     // and overlap the planet's root.
     [[nodiscard]] Result<std::uint64_t> append_edit(const EditRequest& edit);
@@ -161,6 +180,6 @@ private:
 };
 
 // Bumped by each schema migration; a store at a higher version is refused.
-inline constexpr std::int64_t schema_version = 3;
+inline constexpr std::int64_t schema_version = 4;
 
 } // namespace ws::terrain_store

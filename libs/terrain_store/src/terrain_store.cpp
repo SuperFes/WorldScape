@@ -31,7 +31,7 @@ log::ChannelId channel() {
 constexpr std::int64_t application_id = 0x57535452;
 
 // Entry i takes the schema from version i to version i + 1.
-constexpr std::array<std::string_view, 3> migrations{
+constexpr std::array<std::string_view, 4> migrations{
     R"sql(
 CREATE TABLE planet (
     id            INTEGER PRIMARY KEY CHECK (id = 1),
@@ -84,6 +84,15 @@ CREATE INDEX edit_cells_by_sequence ON edit_cells (sequence);
 CREATE TABLE planet_data (
     name TEXT NOT NULL UNIQUE CHECK (length(name) BETWEEN 1 AND 64),
     data BLOB NOT NULL
+) STRICT;
+)sql",
+    R"sql(
+-- Each cell's ground as a solid, encoded by the surface layer; the recipe is its 64 bits as stored.
+CREATE TABLE patches (
+    key           BLOB PRIMARY KEY CHECK (length(key) = 16),
+    recipe        INTEGER NOT NULL,
+    edit_sequence INTEGER NOT NULL,
+    data          BLOB NOT NULL
 ) STRICT;
 )sql",
 };
@@ -172,6 +181,9 @@ struct Statements {
     sqlite::Statement headers_in_cells;
     sqlite::Statement put_data;
     sqlite::Statement get_data;
+    sqlite::Statement put_patch;
+    sqlite::Statement get_patch;
+    sqlite::Statement erase_patch;
 
     static Result<Statements> prepare(sqlite::Database& db) {
         auto put = db.prepare(
@@ -195,8 +207,16 @@ struct Statements {
         auto put_data = db.prepare("INSERT INTO planet_data (name, data) VALUES (?1, ?2) "
                                    "ON CONFLICT (name) DO UPDATE SET data = excluded.data");
         auto get_data = db.prepare("SELECT data FROM planet_data WHERE name = ?1");
-        for (const auto* each : {&put, &get, &erase, &within, &insert_edit, &insert_edit_cell,
-                                 &get_edit, &headers_in_cells, &put_data, &get_data}) {
+        auto put_patch = db.prepare(
+            "INSERT INTO patches (key, recipe, edit_sequence, data) VALUES (?1, ?2, ?3, ?4) "
+            "ON CONFLICT (key) DO UPDATE SET recipe = excluded.recipe, "
+            "edit_sequence = excluded.edit_sequence, data = excluded.data");
+        auto get_patch =
+            db.prepare("SELECT recipe, edit_sequence, data FROM patches WHERE key = ?1");
+        auto erase_patch = db.prepare("DELETE FROM patches WHERE key = ?1");
+        for (const auto* each :
+             {&put, &get, &erase, &within, &insert_edit, &insert_edit_cell, &get_edit,
+              &headers_in_cells, &put_data, &get_data, &put_patch, &get_patch, &erase_patch}) {
             if (!*each) {
                 return std::unexpected{each->error()};
             }
@@ -210,7 +230,10 @@ struct Statements {
                           .get_edit = std::move(*get_edit),
                           .headers_in_cells = std::move(*headers_in_cells),
                           .put_data = std::move(*put_data),
-                          .get_data = std::move(*get_data)};
+                          .get_data = std::move(*get_data),
+                          .put_patch = std::move(*put_patch),
+                          .get_patch = std::move(*get_patch),
+                          .erase_patch = std::move(*erase_patch)};
     }
 };
 
@@ -1022,14 +1045,84 @@ Result<std::optional<std::vector<std::byte>>> TerrainStore::get_planet_data(std:
     return std::optional{std::move(*data)};
 }
 
+Status TerrainStore::put_patch(const StoredPatch& patch) {
+    if (!impl_->planet.frame.accepts(patch.key)) {
+        return make_error(
+            ErrorCode::InvalidArgument,
+            std::format("{} is finer than the planet's leaves", patch.key.to_string()));
+    }
+    if (patch.edit_sequence >
+        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+        return make_error(ErrorCode::OutOfRange, "edit sequence does not fit the store");
+    }
+    const std::scoped_lock lock{impl_->mutex};
+    const Using put{impl_->statements.put_patch};
+    for (const auto& bound : {put->bind_blob(1, key_blob(patch.key.bits())),
+                              put->bind_int(2, std::bit_cast<std::int64_t>(patch.recipe)),
+                              put->bind_int(3, static_cast<std::int64_t>(patch.edit_sequence)),
+                              put->bind_blob(4, patch.data)}) {
+        if (!bound) {
+            return bound;
+        }
+    }
+    return put->run();
+}
+
+Result<std::optional<StoredPatch>> TerrainStore::get_patch(spatial::CellKey key) {
+    const std::scoped_lock lock{impl_->mutex};
+    const Using get{impl_->statements.get_patch};
+    if (auto bound = get->bind_blob(1, key_blob(key.bits())); !bound) {
+        return std::unexpected{std::move(bound.error())};
+    }
+    auto row = get->step();
+    if (!row) {
+        return std::unexpected{std::move(row.error())};
+    }
+    if (!*row) {
+        return std::nullopt;
+    }
+    auto recipe = get->column_int(0);
+    auto sequence = get->column_int(1);
+    auto data = get->column_blob(2);
+    for (const auto* column : {&recipe, &sequence}) {
+        if (!*column) {
+            return std::unexpected{column->error()};
+        }
+    }
+    if (!data) {
+        return std::unexpected{std::move(data.error())};
+    }
+    if (*sequence < 0) {
+        return make_error(ErrorCode::Corrupt, std::format("stored patch {} has edit sequence {}",
+                                                          key.to_string(), *sequence));
+    }
+    return std::optional{StoredPatch{.key = key,
+                                     .recipe = std::bit_cast<std::uint64_t>(*recipe),
+                                     .edit_sequence = static_cast<std::uint64_t>(*sequence),
+                                     .data = std::move(*data)}};
+}
+
+Result<bool> TerrainStore::erase_patch(spatial::CellKey key) {
+    const std::scoped_lock lock{impl_->mutex};
+    const Using erase{impl_->statements.erase_patch};
+    if (auto bound = erase->bind_blob(1, key_blob(key.bits())); !bound) {
+        return std::unexpected{std::move(bound.error())};
+    }
+    if (auto ran = erase->run(); !ran) {
+        return std::unexpected{std::move(ran.error())};
+    }
+    return impl_->db.changes() > 0;
+}
+
 Result<StoreStats> TerrainStore::stats() {
     const std::scoped_lock lock{impl_->mutex};
     auto version = impl_->db.user_version();
     auto chunks = query_int(impl_->db, "SELECT count(*) FROM chunks");
     auto edits = query_int(impl_->db, "SELECT count(*) FROM edits");
+    auto patches = query_int(impl_->db, "SELECT count(*) FROM patches");
     auto pages = query_int(impl_->db, "PRAGMA page_count");
     auto page_size = query_int(impl_->db, "PRAGMA page_size");
-    for (const auto* each : {&version, &chunks, &edits, &pages, &page_size}) {
+    for (const auto* each : {&version, &chunks, &edits, &patches, &pages, &page_size}) {
         if (!*each) {
             return std::unexpected{each->error()};
         }
@@ -1037,6 +1130,7 @@ Result<StoreStats> TerrainStore::stats() {
     return StoreStats{.schema_version = *version,
                       .chunk_count = *chunks,
                       .edit_count = *edits,
+                      .patch_count = *patches,
                       .database_bytes = *pages * *page_size};
 }
 
@@ -1045,9 +1139,10 @@ std::string TerrainStore::describe() {
     if (!s) {
         return std::format("terrain store (stats unavailable: {})", s.error().describe());
     }
-    return std::format("terrain store schema v{}, {} chunks, {} edits, {} bytes; {}, seed {:#018x}",
-                       s->schema_version, s->chunk_count, s->edit_count, s->database_bytes,
-                       impl_->planet.frame.describe(), impl_->planet.seed);
+    return std::format(
+        "terrain store schema v{}, {} chunks, {} patches, {} edits, {} bytes; {}, seed {:#018x}",
+        s->schema_version, s->chunk_count, s->patch_count, s->edit_count, s->database_bytes,
+        impl_->planet.frame.describe(), impl_->planet.seed);
 }
 
 } // namespace ws::terrain_store

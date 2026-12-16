@@ -107,8 +107,8 @@ TEST_CASE("terrain store records its planet", "[terrain_store]") {
     CHECK(stats.database_bytes > 0);
     CHECK(stats.edit_count == 0);
     CHECK_THAT(store.describe(),
-               Catch::Matchers::ContainsSubstring(std::format("schema v{}, 0 chunks, 0 edits",
-                                                              ws::terrain_store::schema_version)));
+               Catch::Matchers::ContainsSubstring(std::format(
+                   "schema v{}, 0 chunks, 0 patches, 0 edits", ws::terrain_store::schema_version)));
 }
 
 TEST_CASE("terrain store puts, replaces, gets and erases chunks", "[terrain_store]") {
@@ -491,6 +491,42 @@ TEST_CASE("terrain store migrates a schema v1 file", "[terrain_store][migration]
     const std::vector<std::byte> blob{std::byte{1}, std::byte{2}};
     REQUIRE(store.put_planet_data("fields", blob));
     CHECK(unwrap(store.get_planet_data("fields")) == blob);
+    REQUIRE(store.put_patch({.key = key_at(10, 1, 2, 3), .recipe = 1, .data = blob}));
+    CHECK(unwrap(store.stats()).patch_count == 1);
+}
+
+TEST_CASE("patches are kept by cell", "[terrain_store][patch]") {
+    auto store = unwrap(TerrainStore::create_in_memory(first_planet()));
+    const auto key = key_at(12, 100, 200, 300);
+    CHECK(unwrap(store.get_patch(key)) == std::nullopt);
+    // The recipe keeps all 64 bits, the high one included.
+    const ws::terrain_store::StoredPatch first{.key = key,
+                                               .recipe = 0xF00DCAFE12345678ULL,
+                                               .edit_sequence = 9,
+                                               .data = std::vector<std::byte>(5000, std::byte{3})};
+    REQUIRE(store.put_patch(first));
+    CHECK(unwrap(store.get_patch(key)) == first);
+    // A put replaces.
+    ws::terrain_store::StoredPatch second = first;
+    second.recipe = 2;
+    second.edit_sequence = 10;
+    second.data = {std::byte{1}};
+    REQUIRE(store.put_patch(second));
+    CHECK(unwrap(store.get_patch(key)) == second);
+    CHECK(unwrap(store.stats()).patch_count == 1);
+    // Separate from chunks under the same key.
+    CHECK(unwrap(store.get_chunk(key)) == std::nullopt);
+    CHECK(unwrap(store.erase_patch(key)));
+    CHECK_FALSE(unwrap(store.erase_patch(key)));
+    CHECK(unwrap(store.get_patch(key)) == std::nullopt);
+}
+
+TEST_CASE("patches finer than the planet's leaves are refused", "[terrain_store][patch]") {
+    auto store = unwrap(TerrainStore::create_in_memory(first_planet()));
+    const std::uint8_t deeper = store.planet().frame.leaf_depth() + 1;
+    CHECK_FALSE(store.put_patch({.key = key_at(deeper, 0, 0, 0), .recipe = 1}));
+    CHECK_FALSE(store.put_patch(
+        {.key = key_at(4, 0, 0, 0), .recipe = 1, .edit_sequence = std::uint64_t{1} << 63U}));
 }
 
 TEST_CASE("planet data is kept by name", "[terrain_store]") {
