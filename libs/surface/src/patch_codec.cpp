@@ -13,18 +13,18 @@ namespace ws::surface {
 namespace {
 
 constexpr std::uint32_t magic = 0x31505357; // "WSP1"
-constexpr std::uint8_t format = 1;
+constexpr std::uint8_t format = 2;
 constexpr std::size_t vertex_bytes = 3 * sizeof(std::uint64_t);
 constexpr std::size_t triangle_bytes = (3 * sizeof(std::uint32_t)) + sizeof(std::uint16_t);
 
 constexpr std::size_t header_bytes =
     sizeof(std::uint32_t) + sizeof(std::uint8_t) + sizeof(std::uint32_t);
-constexpr std::size_t count_bytes = 2 * sizeof(std::uint32_t);
+constexpr std::size_t count_bytes = sizeof(std::uint8_t) + (2 * sizeof(std::uint32_t));
 
 } // namespace
 
-Result<std::vector<std::byte>> encode_patch(const mesh::TriangleMesh& mesh,
-                                            zstd::Compressor& compressor) {
+Result<std::vector<std::byte>> encode_patch(const Patch& patch, zstd::Compressor& compressor) {
+    const mesh::TriangleMesh& mesh = patch.ground;
     if (mesh.positions.size() > max_patch_elements || mesh.triangles.size() > max_patch_elements) {
         return make_error(
             ErrorCode::OutOfRange,
@@ -32,6 +32,7 @@ Result<std::vector<std::byte>> encode_patch(const mesh::TriangleMesh& mesh,
                         mesh.positions.size(), mesh.triangles.size()));
     }
     ByteWriter body;
+    body.write(patch.solid_corners);
     body.write(static_cast<std::uint32_t>(mesh.positions.size()));
     body.write(static_cast<std::uint32_t>(mesh.triangles.size()));
     for (const dmath::Vec3& p : mesh.positions) {
@@ -57,8 +58,7 @@ Result<std::vector<std::byte>> encode_patch(const mesh::TriangleMesh& mesh,
     return std::move(out).take();
 }
 
-Result<mesh::TriangleMesh> decode_patch(std::span<const std::byte> data,
-                                        zstd::Decompressor& decompressor) {
+Result<Patch> decode_patch(std::span<const std::byte> data, zstd::Decompressor& decompressor) {
     // Every read below is of bytes already counted, so cannot fail.
     if (data.size() < header_bytes) {
         return make_error(ErrorCode::Parse, "stored patch is cut short in its header");
@@ -82,6 +82,7 @@ Result<mesh::TriangleMesh> decode_patch(std::span<const std::byte> data,
         return std::unexpected{std::move(body.error())};
     }
     ByteReader r{*body};
+    const auto corners = r.read<mesh::CornerMask>().value_or(0);
     const auto vertices = r.read<std::uint32_t>().value_or(0);
     const auto triangles = r.read<std::uint32_t>().value_or(0);
     if (vertices > max_patch_elements || triangles > max_patch_elements ||
@@ -91,7 +92,8 @@ Result<mesh::TriangleMesh> decode_patch(std::span<const std::byte> data,
                           std::format("stored patch of {} vertices and {} triangles holds {} bytes",
                                       vertices, triangles, r.remaining()));
     }
-    mesh::TriangleMesh out;
+    Patch patch{.ground = {}, .solid_corners = corners};
+    mesh::TriangleMesh& out = patch.ground;
     out.positions.reserve(vertices);
     out.triangles.reserve(triangles);
     for (std::uint32_t k = 0; k < vertices; ++k) {
@@ -112,7 +114,7 @@ Result<mesh::TriangleMesh> decode_patch(std::span<const std::byte> data,
     if (auto valid = mesh::validate(out); !valid) {
         return std::unexpected{std::move(valid.error())};
     }
-    return out;
+    return patch;
 }
 
 } // namespace ws::surface

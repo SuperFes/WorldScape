@@ -3,10 +3,10 @@
 #include <ws/core/result.hpp>
 #include <ws/dmath/vec3.hpp>
 #include <ws/geodesic/lattice.hpp>
-#include <ws/mesh/solid.hpp>
 #include <ws/model/evaluate.hpp>
 #include <ws/spatial/cell_key.hpp>
 #include <ws/surface/export.hpp>
+#include <ws/surface/patch.hpp>
 #include <ws/surface/patch_source.hpp>
 #include <ws/terrain_store/terrain_store.hpp>
 #include <ws/world/operation_cache.hpp>
@@ -35,11 +35,11 @@ public:
                                                     const SurfaceSettings& settings);
 
     // The ground in a cell of depth(), every edit since generation applied.
-    [[nodiscard]] Result<mesh::Solid> patch(spatial::CellKey key);
+    [[nodiscard]] Result<surface::Patch> patch(spatial::CellKey key);
     // The ground in each of the cells, in their order, built on up to `threads` threads (zero:
     // one per hardware thread).
-    [[nodiscard]] Result<std::vector<mesh::Solid>> patches(std::span<const spatial::CellKey> keys,
-                                                           unsigned threads);
+    [[nodiscard]] Result<std::vector<surface::Patch>>
+    patches(std::span<const spatial::CellKey> keys, unsigned threads);
     [[nodiscard]] std::uint8_t depth() const noexcept { return depth_; }
     // Where the ground stands along `direction`, as generated.
     [[nodiscard]] Result<dmath::Vec3> ground_point(const dmath::Vec3& direction) const;

@@ -56,7 +56,7 @@ Result<PatchSource> PatchSource::another() const {
     return create(*store_, field_, lattice_, settings_);
 }
 
-Result<mesh::Solid> PatchSource::ground(spatial::CellKey key) {
+Result<Patch> PatchSource::ground(spatial::CellKey key) {
     const spatial::OctreeFrame& frame = store_->planet().frame;
     if (!frame.accepts(key)) {
         return make_error(ErrorCode::InvalidArgument,
@@ -80,39 +80,31 @@ Result<mesh::Solid> PatchSource::ground(spatial::CellKey key) {
     if (!stored) {
         return std::unexpected{std::move(stored.error())};
     }
-    std::optional<mesh::Solid> patch;
+    std::optional<Patch> patch;
     std::uint64_t stamp = settings_.generated_through;
     bool changed = false;
     if (*stored && (*stored)->recipe == settings_.recipe) {
-        auto mesh = decode_patch((*stored)->data, decompressor_);
-        if (!mesh) {
+        auto read = decode_patch((*stored)->data, decompressor_);
+        if (!read) {
             return make_error(ErrorCode::Corrupt,
                               std::format("stored patch {} cannot be read: {}", key.to_string(),
-                                          mesh.error().describe()));
-        }
-        // Cells wholly above the ground keep nothing.
-        auto solid = mesh->triangles.empty() ? Result<mesh::Solid>{mesh::Solid{}}
-                                             : mesh::Solid::from_mesh(*mesh);
-        if (!solid) {
-            return make_error(ErrorCode::Corrupt,
-                              std::format("stored patch {} is no solid: {}", key.to_string(),
-                                          solid.error().describe()));
+                                          read.error().describe()));
         }
         ++counters_.read;
-        patch = std::move(*solid);
+        patch = std::move(*read);
         stamp = (*stored)->edit_sequence;
     } else {
         if (*stored) {
             ++counters_.stale;
         }
-        auto solid = ground_in_box(field_, lattice_, box, settings_.cap);
-        if (!solid) {
+        auto built = ground_in_box(field_, lattice_, box);
+        if (!built) {
             return make_error(
-                solid.error().code,
-                std::format("building patch {}: {}", key.to_string(), solid.error().message));
+                built.error().code,
+                std::format("building patch {}: {}", key.to_string(), built.error().message));
         }
         ++counters_.built;
-        patch = std::move(*solid);
+        patch = std::move(*built);
         changed = true;
     }
 
@@ -127,7 +119,7 @@ Result<mesh::Solid> PatchSource::ground(spatial::CellKey key) {
     if (!changed) {
         return std::move(*patch);
     }
-    auto data = encode_patch(patch->mesh(), compressor_);
+    auto data = encode_patch(*patch, compressor_);
     if (!data) {
         return std::unexpected{std::move(data.error())};
     }
@@ -140,12 +132,12 @@ Result<mesh::Solid> PatchSource::ground(spatial::CellKey key) {
         return std::unexpected{std::move(put.error())};
     }
     log::debug(channel(), "patch {} stored through edit {}: {} triangles, {} bytes",
-               key.to_string(), stamp, patch->triangle_count(), bytes);
+               key.to_string(), stamp, patch->ground.triangles.size(), bytes);
     return std::move(*patch);
 }
 
 Result<bool> PatchSource::edit(spatial::CellKey key, const spatial::WorldBox& cell,
-                               const model::Box& box, mesh::Solid& patch, std::uint64_t after,
+                               const model::Box& box, Patch& patch, std::uint64_t after,
                                std::uint64_t through) {
     // Every edit since generation that reaches the cell: those already applied still say what the
     // ground behind a new carving is made of.
@@ -191,7 +183,7 @@ Result<bool> PatchSource::edit(spatial::CellKey key, const spatial::WorldBox& ce
             }
             return field_(p).material;
         };
-        auto next = apply_shape(patch, shapes[n], box, settings_.edit_edge, settings_.cap, inside);
+        auto next = apply_shape(patch, shapes[n], box, settings_.edit_edge, inside);
         if (!next) {
             return make_error(next.error().code,
                               std::format("applying edit {} to {}: {}", sequences[n],

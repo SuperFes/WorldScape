@@ -25,12 +25,10 @@ struct Exported {
     std::size_t joined = 0;
 };
 
-// The shown faces of the patches as one mesh for tools such as Blender: in metres about `origin`,
-// east along x, north along y and up from the planet's centre along z, coloured by material.
-// Faces of `cap` are where patches meet and are left out; vertices at the same place with the same
-// material are joined, so patches meeting exactly make one surface.
+// The patches as one mesh for tools such as Blender: in metres about `origin`, east along x, north
+// along y and up from the planet's centre along z, coloured by material. Vertices at the same
+// place with the same material are joined, so patches meeting exactly make one surface.
 [[nodiscard]] Result<Exported> export_ply(std::span<const mesh::TriangleMesh> patches,
-                                          const dmath::Vec3& origin, mesh::MaterialId cap,
-                                          const Palette& palette);
+                                          const dmath::Vec3& origin, const Palette& palette);
 
 } // namespace ws::surface

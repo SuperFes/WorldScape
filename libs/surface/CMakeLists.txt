@@ -1,6 +1,5 @@
 ws_add_library(surface
     SOURCES
-        src/column.cpp
         src/edit.cpp
         src/export.cpp
         src/patch.cpp
@@ -17,7 +16,6 @@ ws_add_library(surface
         ws::zstd)
 
 ws_add_tests(surface
-    tests/column_tests.cpp
     tests/edit_tests.cpp
     tests/export_tests.cpp
     tests/patch_tests.cpp

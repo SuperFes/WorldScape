@@ -31,13 +31,10 @@ struct Joined {
     std::vector<std::array<std::uint32_t, 3>> faces;
     std::size_t shared = 0;
 
-    void add(const mesh::TriangleMesh& m, mesh::MaterialId cap) {
+    void add(const mesh::TriangleMesh& m) {
         // Within a patch a shared corner is already one vertex, so each is counted once.
         std::map<std::uint32_t, bool> seen;
         for (const mesh::Triangle& t : m.triangles) {
-            if (t.material == cap) {
-                continue;
-            }
             std::array<std::uint32_t, 3> face{};
             for (std::size_t k = 0; k < 3; ++k) {
                 const std::uint32_t c = t.corners.at(k);
@@ -67,7 +64,7 @@ struct Joined {
 } // namespace
 
 Result<Exported> export_ply(std::span<const mesh::TriangleMesh> patches, const Vec3& origin,
-                            mesh::MaterialId cap, const Palette& palette) {
+                            const Palette& palette) {
     const double distance = dmath::length(origin);
     if (!(distance > 0.0) || !std::isfinite(distance)) {
         return make_error(ErrorCode::InvalidArgument,
@@ -80,7 +77,7 @@ Result<Exported> export_ply(std::span<const mesh::TriangleMesh> patches, const V
 
     Joined joined;
     for (const mesh::TriangleMesh& m : patches) {
-        joined.add(m, cap);
+        joined.add(m);
     }
     const std::vector<VertexKey>& vertices = joined.vertices;
     const std::vector<std::array<std::uint32_t, 3>>& faces = joined.faces;

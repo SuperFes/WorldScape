@@ -3,6 +3,7 @@
 #include <ws/core/result.hpp>
 #include <ws/mesh/solid.hpp>
 #include <ws/model/operation.hpp>
+#include <ws/surface/patch.hpp>
 
 #include <functional>
 
@@ -21,9 +22,8 @@ using MaterialInside = std::function<mesh::MaterialId(const dmath::Vec3&)>;
 // only the box's share of the shape, so patches never reach past their boxes. Faces the shape
 // leaves cut into the ground take what the ground is made of just behind them. Shapes are made
 // as shape_solid() makes them; blended seams cannot be made of facets and are refused.
-[[nodiscard]] Result<mesh::Solid> apply_shape(const mesh::Solid& patch, const model::ShapeOp& op,
-                                              const model::Box& box, double edge,
-                                              mesh::MaterialId cap,
-                                              const MaterialInside& material_inside);
+[[nodiscard]] Result<Patch> apply_shape(const Patch& patch, const model::ShapeOp& op,
+                                        const model::Box& box, double edge,
+                                        const MaterialInside& material_inside);
 
 } // namespace ws::surface

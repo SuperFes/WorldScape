@@ -17,6 +17,8 @@ namespace {
 
 // Faces of a carving shape, until what lies behind them is known.
 constexpr mesh::MaterialId unsettled = std::numeric_limits<mesh::MaterialId>::max();
+// Faces filling the box's sides while the ground is a solid.
+constexpr mesh::MaterialId closing = unsettled - 1;
 
 // Segments around a circle of `radius` whose chords are at most `edge` long, a multiple of four
 // so the poles and equator fall on vertices.
@@ -42,9 +44,8 @@ Result<mesh::Solid> shape_solid(const model::Shape& shape, double edge, mesh::Ma
     return mesh::Solid::capsule(c.a, c.b, c.radius, segments_for(c.radius, edge), material);
 }
 
-Result<mesh::Solid> apply_shape(const mesh::Solid& patch, const model::ShapeOp& op,
-                                const model::Box& box, double edge, mesh::MaterialId cap,
-                                const MaterialInside& material_inside) {
+Result<Patch> apply_shape(const Patch& patch, const model::ShapeOp& op, const model::Box& box,
+                          double edge, const MaterialInside& material_inside) {
     if (op.blend != 0.0) {
         return make_error(ErrorCode::Unsupported,
                           std::format("a blend of {} m cannot be made of facets", op.blend));
@@ -54,10 +55,20 @@ Result<mesh::Solid> apply_shape(const mesh::Solid& patch, const model::ShapeOp& 
     if (!shape) {
         return std::unexpected{std::move(shape.error())};
     }
+    const mesh::BoxBounds bounds = bounds_of(box);
+    auto closed = mesh::close_in_box(patch.ground, bounds, patch.solid_corners, closing);
+    if (!closed) {
+        return std::unexpected{std::move(closed.error())};
+    }
+    auto ground = closed->triangles.empty() ? Result<mesh::Solid>{mesh::Solid{}}
+                                            : mesh::Solid::from_mesh(*closed);
+    if (!ground) {
+        return std::unexpected{std::move(ground.error())};
+    }
     Result<mesh::Solid> out = mesh::Solid{};
     switch (op.combine) {
     case model::Combine::Add: {
-        auto clip = mesh::Solid::box(box.min, box.max, cap);
+        auto clip = mesh::Solid::box(box.min, box.max, closing);
         if (!clip) {
             return std::unexpected{std::move(clip.error())};
         }
@@ -65,28 +76,26 @@ Result<mesh::Solid> apply_shape(const mesh::Solid& patch, const model::ShapeOp& 
         if (!inside) {
             return std::unexpected{std::move(inside.error())};
         }
-        out = patch.united(*inside);
+        out = ground->united(*inside);
         break;
     }
     case model::Combine::Subtract:
-        out = patch.subtracted(*shape);
+        out = ground->subtracted(*shape);
         break;
     case model::Combine::Intersect:
-        out = patch.intersected(*shape);
+        out = ground->intersected(*shape);
         break;
     }
-    if (!out || adds) {
-        return out;
+    if (!out) {
+        return std::unexpected{std::move(out.error())};
     }
 
     // Faces cut into the ground show what it is made of just behind them.
     mesh::TriangleMesh m = out->mesh();
-    bool any = false;
     for (mesh::Triangle& t : m.triangles) {
         if (t.material != unsettled) {
             continue;
         }
-        any = true;
         const Vec3& a = m.positions[t.corners[0]];
         const Vec3& b = m.positions[t.corners[1]];
         const Vec3& c = m.positions[t.corners[2]];
@@ -94,10 +103,11 @@ Result<mesh::Solid> apply_shape(const mesh::Solid& patch, const model::ShapeOp& 
         const Vec3 middle = (a + b + c) * (1.0 / 3.0);
         t.material = material_inside(middle - (outward * (0.01 * edge)));
     }
-    if (!any) {
-        return out;
+    auto opened = mesh::open_in_box(m, bounds, closing);
+    if (!opened) {
+        return std::unexpected{std::move(opened.error())};
     }
-    return mesh::Solid::from_mesh(m);
+    return Patch{.ground = std::move(opened->sheet), .solid_corners = opened->inside};
 }
 
 } // namespace ws::surface

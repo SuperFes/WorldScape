@@ -2,9 +2,9 @@
 
 #include <ws/core/result.hpp>
 #include <ws/geodesic/lattice.hpp>
-#include <ws/mesh/solid.hpp>
 #include <ws/model/evaluate.hpp>
 #include <ws/spatial/cell_key.hpp>
+#include <ws/surface/patch.hpp>
 #include <ws/terrain_store/terrain_store.hpp>
 #include <ws/zstd/zstd.hpp>
 
@@ -16,7 +16,7 @@
 namespace ws::surface {
 
 // Changed whenever patches built from the same inputs would come out differently.
-inline constexpr std::uint32_t patch_builder_version = 3;
+inline constexpr std::uint32_t patch_builder_version = 4;
 
 // Names everything a patch is built from: the generation that made the operations, as its record
 // encodes it, the lattice level and the builder.
@@ -31,8 +31,6 @@ class PatchSource {
 public:
     struct Settings {
         std::uint64_t recipe = 0;
-        // Faces where cells meet.
-        mesh::MaterialId cap = 0;
         // The edit log's last generated operation: what follows it is edited onto the patches.
         std::uint64_t generated_through = 0;
         // Edited shapes' facets are no longer than about this, in metres.
@@ -65,7 +63,7 @@ public:
 
     // The ground inside the cell as generated, with every edit since applied by apply_shape().
     // Edits other than shapes added or carved are refused, as is the cell they reach.
-    [[nodiscard]] Result<mesh::Solid> ground(spatial::CellKey key);
+    [[nodiscard]] Result<Patch> ground(spatial::CellKey key);
     // A source over the same store, operations, lattice and settings for another thread, with
     // compression contexts and counters of its own.
     [[nodiscard]] Result<PatchSource> another() const;
@@ -78,7 +76,7 @@ private:
 
     // Applies the edits after `after`, up to `through`, that reach the cell; whether any did.
     [[nodiscard]] Result<bool> edit(spatial::CellKey key, const spatial::WorldBox& cell,
-                                    const model::Box& box, mesh::Solid& patch, std::uint64_t after,
+                                    const model::Box& box, Patch& patch, std::uint64_t after,
                                     std::uint64_t through);
 
     terrain_store::TerrainStore* store_;

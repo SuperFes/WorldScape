@@ -1,6 +1,7 @@
 #include <ws/surface/patch_source.hpp>
 
 #include <ws/dmath/math.hpp>
+#include <ws/mesh/sheet.hpp>
 #include <ws/model/operation_codec.hpp>
 #include <ws/spatial/neighbours.hpp>
 #include <ws/spatial/octree_frame.hpp>
@@ -83,24 +84,34 @@ std::uint64_t record(ws::terrain_store::TerrainStore& store, const Operation& op
 }
 
 PatchSource::Settings settings(std::uint64_t recipe = 7) {
-    return {.recipe = recipe, .cap = 0, .generated_through = 0, .edit_edge = 0.5};
+    return {.recipe = recipe, .generated_through = 0, .edit_edge = 0.5};
+}
+
+// The cell's share of the solid ground.
+double volume(const ws::terrain_store::TerrainStore& store, ws::spatial::CellKey key,
+              const Patch& patch) {
+    const auto cell = store.planet().frame.bounds(key);
+    const ws::mesh::BoxBounds box{.min = unwrap(ws::spatial::relative_metres(cell.min, {})),
+                                  .max = unwrap(ws::spatial::relative_metres(cell.max, {}))};
+    constexpr ws::mesh::MaterialId closing = 999;
+    return ws::mesh::signed_volume(
+        unwrap(ws::mesh::close_in_box(patch.ground, box, patch.solid_corners, closing)));
 }
 
 } // namespace
 
 TEST_CASE("a patch is built once and read after", "[surface][source]") {
     auto store = unwrap(ws::terrain_store::TerrainStore::create_in_memory(planet()));
-    auto source =
-        unwrap(PatchSource::create(store, whole_planet(), lattice(), {.recipe = 7, .cap = 0}));
+    auto source = unwrap(PatchSource::create(store, whole_planet(), lattice(), {.recipe = 7}));
     const auto key = cell_on_ground(store, {.x = 0.3, .y = 0.5, .z = 0.8});
     const auto built = unwrap(source.ground(key));
-    CHECK_FALSE(built.empty());
+    CHECK_FALSE(built.ground.triangles.empty());
     CHECK(source.counters().built == 1);
     CHECK(unwrap(store.stats()).patch_count == 1);
     const auto read = unwrap(source.ground(key));
     CHECK(source.counters().read == 1);
     CHECK(source.counters().built == 1);
-    CHECK(read.mesh() == built.mesh());
+    CHECK(read == built);
 }
 
 TEST_CASE("a cell above the ground is kept empty and read back empty", "[surface][source]") {
@@ -109,8 +120,8 @@ TEST_CASE("a cell above the ground is kept empty and read back empty", "[surface
     const Vec3 sky = ws::dmath::normalized(Vec3{.x = 0.3, .y = 0.5, .z = 0.8}) * (radius + 100.0);
     const auto key =
         unwrap(store.planet().frame.cell_at(unwrap(ws::spatial::position_from_metres(sky)), depth));
-    CHECK(unwrap(source.ground(key)).empty());
-    CHECK(unwrap(source.ground(key)).empty());
+    CHECK(unwrap(source.ground(key)) == Patch{});
+    CHECK(unwrap(source.ground(key)) == Patch{});
     CHECK(source.counters().read == 1);
 }
 
@@ -120,7 +131,7 @@ TEST_CASE("a patch from another recipe is built again", "[surface][source]") {
     auto first = unwrap(PatchSource::create(store, whole_planet(), lattice(), {.recipe = 1}));
     const auto before = unwrap(first.ground(key));
     auto second = unwrap(PatchSource::create(store, whole_planet(), lattice(), {.recipe = 2}));
-    CHECK(unwrap(second.ground(key)).mesh() == before.mesh());
+    CHECK(unwrap(second.ground(key)) == before);
     CHECK(second.counters().stale == 1);
     CHECK(second.counters().built == 1);
     const auto stored = unwrap(store.get_patch(key));
@@ -156,15 +167,15 @@ TEST_CASE("edits recorded since a patch was stored are applied to it once", "[su
                               .combine = Combine::Subtract});
     const auto after = unwrap(source.ground(key));
     CHECK(source.counters().edits == 1);
-    CHECK(after.volume() < before.volume());
+    CHECK(volume(store, key, after) < volume(store, key, before));
     const auto stored = unwrap(store.get_patch(key));
     CHECK((stored.has_value() && stored->edit_sequence == sequence));
     // Read again, nothing is applied twice.
-    CHECK(unwrap(source.ground(key)).mesh() == after.mesh());
+    CHECK(unwrap(source.ground(key)) == after);
     CHECK(source.counters().edits == 1);
     // Built afresh, the same edits make the same patch.
     auto fresh = unwrap(PatchSource::create(store, whole_planet(), lattice(), settings(8)));
-    CHECK(unwrap(fresh.ground(key)).mesh() == after.mesh());
+    CHECK(unwrap(fresh.ground(key)) == after);
     CHECK(fresh.counters().built == 1);
     CHECK(fresh.counters().edits == 1);
 }
@@ -186,22 +197,14 @@ TEST_CASE("neighbouring patches edited apart still meet exactly", "[surface][sou
                                            .radius = 1.5},
                           .combine = Combine::Add,
                           .material = 9});
-    const auto ma = unwrap(source.ground(a)).mesh();
-    const auto mb = unwrap(source.ground(b)).mesh();
+    const auto ma = unwrap(source.ground(a)).ground;
+    const auto mb = unwrap(source.ground(b)).ground;
     CHECK(source.counters().edits == 4);
     const auto on_seam = [&](const ws::mesh::TriangleMesh& m) {
-        std::vector<bool> shown(m.positions.size(), false);
-        for (const auto& t : m.triangles) {
-            if (t.material != 0) {
-                for (const auto c : t.corners) {
-                    shown[c] = true;
-                }
-            }
-        }
         std::vector<Vec3> out;
-        for (std::size_t k = 0; k < m.positions.size(); ++k) {
-            if (shown[k] && m.positions[k].x == seam.x) {
-                out.push_back(m.positions[k]);
+        for (const Vec3& p : m.positions) {
+            if (p.x == seam.x) {
+                out.push_back(p);
             }
         }
         std::ranges::sort(out, [](const Vec3& p, const Vec3& q) {
@@ -240,5 +243,5 @@ TEST_CASE("edits up to the generation's last are not applied again", "[surface][
     auto plain = unwrap(PatchSource::create(store, whole_planet(), lattice(), settings(9)));
     const auto with = unwrap(source.ground(key));
     CHECK(source.counters().edits == 0);
-    CHECK(unwrap(plain.ground(key)).volume() < with.volume());
+    CHECK(volume(store, key, unwrap(plain.ground(key))) < volume(store, key, with));
 }

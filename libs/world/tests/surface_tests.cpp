@@ -3,7 +3,9 @@
 #include "support/planets.hpp"
 
 #include <ws/dmath/math.hpp>
+#include <ws/mesh/sheet.hpp>
 #include <ws/spatial/octree_frame.hpp>
+#include <ws/spatial/units.hpp>
 #include <ws/testing/unwrap.hpp>
 #include <ws/world/generation.hpp>
 #include <ws/world/history.hpp>
@@ -26,6 +28,16 @@ ws::terrain_store::TerrainStore store() {
         spatial::WorldPos{},
         spatial::PlanetExtent{.radius_m = 1000.0, .headroom_m = 200.0, .leaf_size_m = 0.25}));
     return unwrap(ws::terrain_store::TerrainStore::create_in_memory({.frame = frame, .seed = 4}));
+}
+
+// The cell's share of the solid ground.
+double solid_volume(const ws::terrain_store::TerrainStore& s, spatial::CellKey key,
+                    const ws::surface::Patch& patch) {
+    const auto cell = s.planet().frame.bounds(key);
+    const ws::mesh::BoxBounds box{.min = unwrap(spatial::relative_metres(cell.min, {})),
+                                  .max = unwrap(spatial::relative_metres(cell.max, {}))};
+    return ws::mesh::signed_volume(
+        unwrap(ws::mesh::close_in_box(patch.ground, box, patch.solid_corners, 999)));
 }
 
 constexpr SurfaceSettings coarse{.edge_m = 2.0, .patch_size_m = 16.0};
@@ -59,11 +71,11 @@ TEST_CASE("the generated planet's ground comes in patches that edits change", "[
     CHECK(unwrap(generated_through(s)) == generated.operations);
     const auto after = unwrap(surface.patch(key));
     CHECK(surface.counters().edits == 1);
-    CHECK(after.volume() < before.volume());
+    CHECK(solid_volume(s, key, after) < solid_volume(s, key, before));
 
     // Opened again, the stored patch is read through the edit.
     auto again = unwrap(PlanetSurface::open(s, cache, coarse));
-    CHECK(unwrap(again.patch(key)).mesh() == after.mesh());
+    CHECK(unwrap(again.patch(key)) == after);
     CHECK(again.counters().read == 1);
     CHECK(again.counters().edits == 0);
     const auto stored = unwrap(s.get_patch(key));
@@ -93,13 +105,13 @@ TEST_CASE("patches built on many threads are those built one at a time", "[world
     const auto built = unwrap(together.patches(cells, 4));
     REQUIRE(built.size() == cells.size());
     for (std::size_t i = 0; i < cells.size(); ++i) {
-        CHECK(built[i].mesh() == unwrap(alone.patch(cells[i])).mesh());
+        CHECK(built[i] == unwrap(alone.patch(cells[i])));
     }
     CHECK(together.counters().built == cells.size());
     // Built once, they are read back however many threads ask.
     const auto read = unwrap(together.patches(cells, 3));
     CHECK(together.counters().read == cells.size());
-    CHECK(read.front().mesh() == built.front().mesh());
+    CHECK(read.front() == built.front());
 
     std::vector<spatial::CellKey> wrong{cells.front(), unwrap(cells.front().parent())};
     CHECK_FALSE(together.patches(wrong, 2));

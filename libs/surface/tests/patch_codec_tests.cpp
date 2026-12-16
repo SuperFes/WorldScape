@@ -13,11 +13,12 @@ using ws::testing::unwrap;
 
 namespace {
 
-ws::mesh::TriangleMesh sample() {
+Patch sample() {
     // A sphere far from the origin, so positions use every bit of their doubles.
-    return unwrap(
-               ws::mesh::Solid::sphere({.x = 6371000.125, .y = -1234.5678, .z = 0.1}, 3.3, 24, 7))
-        .mesh();
+    return Patch{.ground = unwrap(ws::mesh::Solid::sphere(
+                                      {.x = 6371000.125, .y = -1234.5678, .z = 0.1}, 3.3, 24, 7))
+                               .mesh(),
+                 .solid_corners = 0x35};
 }
 
 } // namespace
@@ -25,12 +26,15 @@ ws::mesh::TriangleMesh sample() {
 TEST_CASE("a patch comes back to the bit", "[surface][codec]") {
     auto compressor = unwrap(ws::zstd::Compressor::create());
     auto decompressor = unwrap(ws::zstd::Decompressor::create());
-    const ws::mesh::TriangleMesh m = sample();
-    const auto bytes = unwrap(encode_patch(m, compressor));
-    CHECK(unwrap(decode_patch(bytes, decompressor)) == m);
-    // An empty patch too.
-    CHECK(unwrap(decode_patch(unwrap(encode_patch({}, compressor)), decompressor)) ==
-          ws::mesh::TriangleMesh{});
+    const Patch p = sample();
+    const auto bytes = unwrap(encode_patch(p, compressor));
+    CHECK(unwrap(decode_patch(bytes, decompressor)) == p);
+    // Empty patches too, wholly solid or not.
+    for (const ws::mesh::CornerMask corners :
+         {ws::mesh::CornerMask{0x00}, ws::mesh::CornerMask{0xFF}}) {
+        const Patch none{.ground = {}, .solid_corners = corners};
+        CHECK(unwrap(decode_patch(unwrap(encode_patch(none, compressor)), decompressor)) == none);
+    }
 }
 
 TEST_CASE("damaged patches are refused", "[surface][codec]") {
@@ -52,7 +56,7 @@ TEST_CASE("damaged patches are refused", "[surface][codec]") {
 TEST_CASE("meshes that are not valid are refused when read", "[surface][codec]") {
     auto compressor = unwrap(ws::zstd::Compressor::create());
     auto decompressor = unwrap(ws::zstd::Decompressor::create());
-    ws::mesh::TriangleMesh m = sample();
-    m.triangles.front().corners[1] = static_cast<std::uint32_t>(m.positions.size());
-    CHECK_FALSE(decode_patch(unwrap(encode_patch(m, compressor)), decompressor));
+    Patch p = sample();
+    p.ground.triangles.front().corners[1] = static_cast<std::uint32_t>(p.ground.positions.size());
+    CHECK_FALSE(decode_patch(unwrap(encode_patch(p, compressor)), decompressor));
 }

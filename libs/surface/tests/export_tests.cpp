@@ -19,7 +19,6 @@ using ws::testing::unwrap;
 
 namespace {
 
-constexpr ws::mesh::MaterialId cap = 0;
 constexpr double radius = 1000.0;
 const Vec3 up = ws::dmath::normalized({.x = 0.1, .y = 0.15, .z = 1.0});
 
@@ -44,19 +43,11 @@ ws::mesh::TriangleMesh patch_in(const Box& box) {
     const Lattice lattice = unwrap(Lattice::create(Lattice::level_for(0.5 / radius)));
     const Evaluator field(
         ops, Sector{.axis = up, .cone = 0.1, .radii = {.lo = 900.0, .hi = 1100.0}}, 0.5);
-    return unwrap(ground_in_box(field, lattice, box, cap)).mesh();
+    return unwrap(ground_in_box(field, lattice, box)).ground;
 }
 
 Colour grey(ws::mesh::MaterialId /*material*/) {
     return {128, 128, 128};
-}
-
-std::size_t shown(const ws::mesh::TriangleMesh& m) {
-    std::size_t n = 0;
-    for (const auto& t : m.triangles) {
-        n += t.material != cap ? 1 : 0;
-    }
-    return n;
 }
 
 // The header's text, up to and including its end.
@@ -75,8 +66,8 @@ std::string header_of(const std::vector<std::byte>& ply) {
 
 TEST_CASE("neighbouring patches export as one surface", "[surface][export]") {
     const std::vector<ws::mesh::TriangleMesh> patches{patch_in(cell(0.0)), patch_in(cell(16.0))};
-    const auto out = unwrap(export_ply(patches, up * radius, cap, grey));
-    CHECK(out.triangles == shown(patches[0]) + shown(patches[1]));
+    const auto out = unwrap(export_ply(patches, up * radius, grey));
+    CHECK(out.triangles == patches[0].triangles.size() + patches[1].triangles.size());
     // The seam's vertices are shared.
     CHECK(out.joined > 10);
     const std::string header = header_of(out.ply);
@@ -102,8 +93,8 @@ TEST_CASE("neighbouring patches export as one surface", "[surface][export]") {
 }
 
 TEST_CASE("an export needs an origin away from the centre", "[surface][export]") {
-    CHECK_FALSE(export_ply({}, {}, cap, grey));
-    const auto empty = unwrap(export_ply({}, up, cap, grey));
+    CHECK_FALSE(export_ply({}, {}, grey));
+    const auto empty = unwrap(export_ply({}, up, grey));
     CHECK(empty.vertices == 0);
     CHECK(empty.triangles == 0);
 }

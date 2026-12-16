@@ -23,7 +23,7 @@ namespace {
 
 constexpr ws::mesh::MaterialId rock = 1;
 constexpr ws::mesh::MaterialId soil = 2;
-constexpr ws::mesh::MaterialId cap = 0;
+constexpr ws::mesh::MaterialId closing = 999;
 constexpr double radius = 1000.0;
 constexpr Interval ground_range{.lo = radius - 100.0, .hi = radius + 100.0};
 
@@ -96,24 +96,25 @@ double ball_in_box(const Box& b) {
 
 using Point = std::tuple<double, double, double>;
 
-// Vertices of the solid on the plane x = `at` that some shown face reaches.
-std::set<Point> shown_on_plane(const ws::mesh::TriangleMesh& m, double at) {
-    std::vector<bool> shown(m.positions.size(), false);
-    for (const auto& t : m.triangles) {
-        if (t.material != cap) {
-            for (const auto c : t.corners) {
-                shown[c] = true;
-            }
-        }
-    }
+// Vertices of the ground on the plane x = `at`.
+std::set<Point> on_plane(const ws::mesh::TriangleMesh& m, double at) {
     std::set<Point> out;
-    for (std::size_t k = 0; k < m.positions.size(); ++k) {
-        const auto& p = m.positions[k];
-        if (shown[k] && p.x == at) {
+    for (const auto& p : m.positions) {
+        if (p.x == at) {
             out.insert({p.x, p.y, p.z});
         }
     }
     return out;
+}
+
+// The box's share of the solid ground beneath the patch.
+double solid_volume(const Patch& patch, const Box& box) {
+    const auto closed =
+        unwrap(ws::mesh::close_in_box(patch.ground, bounds_of(box), patch.solid_corners, closing));
+    if (!closed.triangles.empty()) {
+        REQUIRE(ws::mesh::is_closed(closed));
+    }
+    return ws::mesh::signed_volume(closed);
 }
 
 } // namespace
@@ -124,9 +125,11 @@ TEST_CASE("the ground of a ball in a box is the ball's share of it", "[surface][
     for (const Vec3 d : {Vec3{.z = 1.0}, Vec3{.x = 0.6, .y = -0.3, .z = 0.5}}) {
         const Evaluator field = field_over(ops, d, 0.1);
         const Box box = cube_at(d, 16.0, 0.0);
-        const ws::mesh::Solid solid = unwrap(ground_in_box(field, lattice, box, cap));
-        REQUIRE(ws::mesh::is_closed(solid.mesh()));
-        CHECK(solid.volume() == Approx(ball_in_box(box)).epsilon(1e-4));
+        const Patch patch = unwrap(ground_in_box(field, lattice, box));
+        // The ground crosses the box's sides, so the corners under it are solid, those above not.
+        CHECK(patch.solid_corners != 0);
+        CHECK(patch.solid_corners != 0xFF);
+        CHECK(solid_volume(patch, box) == Approx(ball_in_box(box)).epsilon(1e-4));
     }
 }
 
@@ -135,14 +138,12 @@ TEST_CASE("boxes clear of the ground hold nothing or all solid", "[surface][patc
     const Lattice lattice = metre_lattice();
     const Vec3 d{.x = 0.2, .y = 0.9, .z = 0.1};
     const Evaluator field = field_over(ops, d, 0.1);
-    CHECK(unwrap(ground_in_box(field, lattice, cube_at(d, 8.0, 40.0), cap)).empty());
+    CHECK(unwrap(ground_in_box(field, lattice, cube_at(d, 8.0, 40.0))) == Patch{});
     const Box deep = cube_at(d, 8.0, -40.0);
-    const ws::mesh::Solid full = unwrap(ground_in_box(field, lattice, deep, cap));
-    CHECK(full.volume() == Approx(512.0));
-    // Nothing of it shows.
-    for (const auto& t : full.mesh().triangles) {
-        CHECK(t.material == cap);
-    }
+    const Patch full = unwrap(ground_in_box(field, lattice, deep));
+    CHECK(full.ground.triangles.empty());
+    CHECK(full.solid_corners == 0xFF);
+    CHECK(solid_volume(full, deep) == Approx(512.0));
 }
 
 TEST_CASE("neighbouring boxes meet on exactly the same ground", "[surface][patch]") {
@@ -156,13 +157,13 @@ TEST_CASE("neighbouring boxes meet on exactly the same ground", "[surface][patch
     b.min.z = a.min.z + 3.0;
     b.max.z = a.max.z + 3.0;
     // Made ready over different regions, as neighbours generally are.
-    const auto ma = unwrap(ground_in_box(field_over(ops, d, 0.05), lattice, a, cap)).mesh();
+    const auto ma = unwrap(ground_in_box(field_over(ops, d, 0.05), lattice, a)).ground;
     const auto mb =
         unwrap(ground_in_box(field_over(ops, ws::dmath::normalized({.x = 0.12, .z = 1.0}), 0.08),
-                             lattice, b, cap))
-            .mesh();
-    const auto sa = shown_on_plane(ma, a.max.x);
-    const auto sb = shown_on_plane(mb, a.max.x);
+                             lattice, b))
+            .ground;
+    const auto sa = on_plane(ma, a.max.x);
+    const auto sb = on_plane(mb, a.max.x);
     // Only where the boxes overlap on that plane can both show the ground.
     std::set<Point> overlap_a;
     std::set<Point> overlap_b;
@@ -180,15 +181,11 @@ TEST_CASE("the ground shows the material painted on it", "[surface][patch]") {
     const Lattice lattice = metre_lattice();
     const Vec3 d{.x = -0.4, .y = 0.2, .z = 0.9};
     const auto m =
-        unwrap(ground_in_box(field_over(ops, d, 0.1), lattice, cube_at(d, 16.0, 0.0), cap)).mesh();
-    std::size_t shown = 0;
+        unwrap(ground_in_box(field_over(ops, d, 0.1), lattice, cube_at(d, 16.0, 0.0))).ground;
     for (const auto& t : m.triangles) {
-        if (t.material != cap) {
-            CHECK(t.material == soil);
-            ++shown;
-        }
+        CHECK(t.material == soil);
     }
-    CHECK(shown > 100);
+    CHECK(m.triangles.size() > 100);
 }
 
 TEST_CASE("ground that is no height field cannot be stood on a lattice", "[surface][patch]") {
@@ -198,9 +195,9 @@ TEST_CASE("ground that is no height field cannot be stood on a lattice", "[surfa
                              .combine = Combine::Add,
                              .material = rock});
     const Lattice lattice = metre_lattice();
-    CHECK_FALSE(ground_in_box(field_over(ops, d, 0.1), lattice, cube_at(d, 16.0, 0.0), cap));
+    CHECK_FALSE(ground_in_box(field_over(ops, d, 0.1), lattice, cube_at(d, 16.0, 0.0)));
     // Nor can a box around the centre.
-    CHECK_FALSE(ground_in_box(
-        field_over(ops, d, 0.1), lattice,
-        Box{.min = {.x = -1, .y = -1, .z = -1}, .max = {.x = 1, .y = 1, .z = 1}}, cap));
+    CHECK_FALSE(
+        ground_in_box(field_over(ops, d, 0.1), lattice,
+                      Box{.min = {.x = -1, .y = -1, .z = -1}, .max = {.x = 1, .y = 1, .z = 1}}));
 }

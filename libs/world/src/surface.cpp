@@ -88,7 +88,6 @@ Result<PlanetSurface> PlanetSurface::open(terrain_store::TerrainStore& store, Op
     auto source =
         surface::PatchSource::create(store, field, *lattice,
                                      {.recipe = surface::patch_recipe(*record, lattice->level()),
-                                      .cap = 0,
                                       .generated_through = *through,
                                       .edit_edge = settings.edge_m});
     if (!source) {
@@ -97,7 +96,7 @@ Result<PlanetSurface> PlanetSurface::open(terrain_store::TerrainStore& store, Op
     return PlanetSurface(store, std::move(field), std::move(*source), *depth, *through);
 }
 
-Result<mesh::Solid> PlanetSurface::patch(spatial::CellKey key) {
+Result<surface::Patch> PlanetSurface::patch(spatial::CellKey key) {
     if (key.depth() != depth_) {
         return make_error(
             ErrorCode::InvalidArgument,
@@ -106,8 +105,8 @@ Result<mesh::Solid> PlanetSurface::patch(spatial::CellKey key) {
     return source_.ground(key);
 }
 
-Result<std::vector<mesh::Solid>> PlanetSurface::patches(std::span<const spatial::CellKey> keys,
-                                                        unsigned threads) {
+Result<std::vector<surface::Patch>> PlanetSurface::patches(std::span<const spatial::CellKey> keys,
+                                                           unsigned threads) {
     for (const spatial::CellKey key : keys) {
         if (key.depth() != depth_) {
             return make_error(ErrorCode::InvalidArgument,
@@ -127,7 +126,7 @@ Result<std::vector<mesh::Solid>> PlanetSurface::patches(std::span<const spatial:
         idle.push_back(std::move(*source));
     }
     std::mutex pool;
-    std::vector<mesh::Solid> out(keys.size());
+    std::vector<surface::Patch> out(keys.size());
     Status built = parallel_for(keys.size(), threads, "patches", [&](std::size_t i) -> Status {
         std::optional<surface::PatchSource> source;
         {
@@ -222,9 +221,9 @@ Result<surface::Exported> export_ground(PlanetSurface& surface, const Vec3& dire
     }
     std::vector<mesh::TriangleMesh> patches;
     patches.reserve(built->size());
-    for (const mesh::Solid& patch : *built) {
-        if (patch.triangle_count() > 0) {
-            patches.push_back(patch.mesh());
+    for (surface::Patch& patch : *built) {
+        if (!patch.ground.triangles.empty()) {
+            patches.push_back(std::move(patch.ground));
         }
     }
     // Materials generation never lays down, such as those of edits, in magenta.
@@ -235,7 +234,7 @@ Result<surface::Exported> export_ground(PlanetSurface& surface, const Vec3& dire
         }
         return {known->colour.r, known->colour.g, known->colour.b};
     };
-    return surface::export_ply(patches, *origin, 0, palette);
+    return surface::export_ply(patches, *origin, palette);
 }
 
 } // namespace ws::world
