@@ -370,5 +370,5 @@ TEST_CASE("chunk sampling is deterministic", "[model][chunk][determinism]") {
         h = (h ^ s.material) * 0x100000001b3ULL;
     }
     INFO("hash " << std::to_string(h));
-    CHECK(h == 0xef7389570dd9c64eULL);
+    CHECK(h == 0xc2dacae557716f8dULL);
 }

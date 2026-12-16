@@ -106,7 +106,6 @@ private:
     bool bad_tag_ = false;
 };
 
-// A vertex count, zero for no loop, then each vertex.
 void write_ramp(ByteWriter& w, std::span<const RampStop> ramp) {
     w.write(static_cast<std::uint8_t>(ramp.size()));
     for (const RampStop& stop : ramp) {
@@ -115,6 +114,14 @@ void write_ramp(ByteWriter& w, std::span<const RampStop> ramp) {
     }
 }
 
+void write_warp(ByteWriter& w, const Warp& warp) {
+    w.write(warp.seed);
+    write_f64(w, warp.amplitude);
+    write_f64(w, warp.wavelength);
+    w.write(static_cast<std::uint8_t>(warp.octaves));
+}
+
+// A vertex count, zero for no loop, then each vertex.
 void write_loop(ByteWriter& w, const SurfaceLoop* loop) {
     if (loop == nullptr) {
         w.write(std::uint32_t{0});
@@ -161,6 +168,7 @@ OperationKind write_body(ByteWriter& w, const Operation& op) {
                               write_f64(w, o.gain);
                               write_f64(w, o.reference_radius);
                               write_ramp(w, o.ramp);
+                              write_warp(w, o.warp);
                               return OperationKind::Displace;
                           },
                           [&](const Paint& o) {
@@ -173,10 +181,7 @@ OperationKind write_body(ByteWriter& w, const Operation& op) {
                               write_f64(w, o.reference_radius);
                               write_f64(w, o.band);
                               write_loop(w, o.loop.get());
-                              w.write(o.warp.seed);
-                              write_f64(w, o.warp.amplitude);
-                              write_f64(w, o.warp.wavelength);
-                              w.write(static_cast<std::uint8_t>(o.warp.octaves));
+                              write_warp(w, o.warp);
                               return OperationKind::Uplift;
                           },
                           [&](const SurfacePaint& o) {
@@ -263,6 +268,15 @@ Result<std::shared_ptr<const SurfaceLoop>> read_loop(Reader& r) {
     return std::make_shared<const SurfaceLoop>(std::move(*loop));
 }
 
+Warp read_warp(Reader& r) {
+    Warp warp;
+    warp.seed = r.read<std::uint64_t>();
+    warp.amplitude = r.f64();
+    warp.wavelength = r.f64();
+    warp.octaves = r.read<std::uint8_t>();
+    return warp;
+}
+
 // Everything but the version; uplifts from before warps were recorded have none.
 Result<Uplift> decode_uplift(Reader& r, std::uint8_t version) {
     Uplift o;
@@ -278,10 +292,7 @@ Result<Uplift> decode_uplift(Reader& r, std::uint8_t version) {
     }
     o.loop = std::move(*loop);
     if (version >= 4) {
-        o.warp.seed = r.read<std::uint64_t>();
-        o.warp.amplitude = r.f64();
-        o.warp.wavelength = r.f64();
-        o.warp.octaves = r.read<std::uint8_t>();
+        o.warp = read_warp(r);
     }
     return o;
 }
@@ -482,6 +493,9 @@ Result<Operation> decode(std::uint16_t kind, std::span<const std::byte> payload)
             return std::unexpected{std::move(ramp.error())};
         }
         d.ramp = std::move(*ramp);
+        if (version >= 5) {
+            d.warp = read_warp(r);
+        }
         op = std::move(d);
         break;
     }

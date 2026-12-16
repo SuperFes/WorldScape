@@ -54,8 +54,31 @@ Interval height_range(const Displace& d) noexcept {
                                         : Interval{.lo = -d.amplitude, .hi = d.amplitude};
 }
 
+// The direction `w` moves `direction` to on a sphere of `reference_radius`, by at most its
+// amplitude, keeping only octaves the spacing can show.
+Vec3 warped(const Warp& w, const Vec3& direction, double reference_radius, double spacing) {
+    if (w.amplitude == 0.0) {
+        return direction;
+    }
+    const Vec3 q = direction * reference_radius;
+    const noise::Fractal fractal{
+        .octaves = w.octaves, .frequency = 1.0 / w.wavelength, .lacunarity = 2.0, .gain = 0.5};
+    const double cutoff = spacing > 0.0 ? 0.5 / spacing : noise::no_cutoff;
+    // Three independent noises, one per axis, each within the bound; their vector is no longer
+    // than the bound times the square root of three.
+    const double scale = w.amplitude / (noise::amplitude_bound(fractal) * std::numbers::sqrt3);
+    const Vec3 move{.x = noise::fbm(w.seed, fractal, q.x, q.y, q.z, cutoff),
+                    .y = noise::fbm(w.seed + 1, fractal, q.x, q.y, q.z, cutoff),
+                    .z = noise::fbm(w.seed + 2, fractal, q.x, q.y, q.z, cutoff)};
+    const Vec3 along = move - (direction * dmath::dot(move, direction));
+    return dmath::normalized(q + (along * scale));
+}
+
 double height(const Displace& d, const Vec3& p, double spacing) noexcept {
-    const Vec3 q = d.anchor == Anchor::Surface ? dmath::normalized(p) * d.reference_radius : p;
+    const Vec3 q =
+        d.anchor == Anchor::Surface
+            ? warped(d.warp, dmath::normalized(p), d.reference_radius, spacing) * d.reference_radius
+            : p;
     const noise::Fractal fractal = fractal_of(d);
     const double cutoff = spacing > 0.0 ? 0.5 / spacing : noise::no_cutoff;
     const double scale = d.amplitude / noise::amplitude_bound(fractal);
@@ -514,26 +537,6 @@ double hollow_depth(const Hollow& o, std::span<const std::uint32_t> edges, const
         deepest = std::max(deepest, lerp(a.depth, b.depth) * (1.0 - incline(wall)));
     }
     return deepest;
-}
-
-// The direction `w` moves `direction` to on a sphere of `reference_radius`, by at most its
-// amplitude, keeping only octaves the spacing can show.
-Vec3 warped(const Warp& w, const Vec3& direction, double reference_radius, double spacing) {
-    if (w.amplitude == 0.0) {
-        return direction;
-    }
-    const Vec3 q = direction * reference_radius;
-    const noise::Fractal fractal{
-        .octaves = w.octaves, .frequency = 1.0 / w.wavelength, .lacunarity = 2.0, .gain = 0.5};
-    const double cutoff = spacing > 0.0 ? 0.5 / spacing : noise::no_cutoff;
-    // Three independent noises, one per axis, each within the bound; their vector is no longer
-    // than the bound times the square root of three.
-    const double scale = w.amplitude / (noise::amplitude_bound(fractal) * std::numbers::sqrt3);
-    const Vec3 move{.x = noise::fbm(w.seed, fractal, q.x, q.y, q.z, cutoff),
-                    .y = noise::fbm(w.seed + 1, fractal, q.x, q.y, q.z, cutoff),
-                    .z = noise::fbm(w.seed + 2, fractal, q.x, q.y, q.z, cutoff)};
-    const Vec3 along = move - (direction * dmath::dot(move, direction));
-    return dmath::normalized(q + (along * scale));
 }
 
 // The last warp worked out at a point, as operations sharing one ask for it again and again.

@@ -39,7 +39,14 @@ std::vector<Operation> samples() {
                  .gain = 0.55,
                  .reference_radius = 12500.0,
                  .ramp = {{.height = -50.0, .scale = 0.25}, {.height = 100.0, .scale = 1.0}}},
-        Displace{.seed = 3, .amplitude = 1.0, .wavelength = 2.0, .reference_radius = 4.0},
+        Displace{.seed = 3,
+                 .amplitude = 1.0,
+                 .wavelength = 2.0,
+                 .reference_radius = 4.0,
+                 .warp = {.seed = 0x0fed'cba9'8765'4321ULL,
+                          .amplitude = 0.75,
+                          .wavelength = 4.0,
+                          .octaves = 3}},
         Paint{.shape = Capsule{.a = {}, .b = {.x = 1, .y = 1, .z = 1}, .radius = 0.5},
               .material = 65535},
         Uplift{.loop = test::ring({.x = 0.3, .y = -0.2, .z = 1.0}, 0.05, 9, 17.5),
@@ -195,8 +202,9 @@ TEST_CASE("displacement decoding refuses ramps it cannot hold", "[model][codec]"
     const Displace d = std::get<Displace>(samples()[3]);
     const auto kind = static_cast<std::uint16_t>(OperationKind::Displace);
     const auto encoded = unwrap(encode(d)).payload;
-    // The stop count follows the fixed fields; each stop is two doubles.
-    const std::size_t count_at = encoded.size() - (d.ramp.size() * 16) - 1;
+    // The stop count follows the fixed fields; each stop is two doubles, then the warp.
+    constexpr std::size_t warp_bytes = 8 + 8 + 8 + 1;
+    const std::size_t count_at = encoded.size() - warp_bytes - (d.ramp.size() * 16) - 1;
     REQUIRE(encoded[count_at] == std::byte{2});
 
     SECTION("more stops than any ramp holds") {
@@ -211,7 +219,8 @@ TEST_CASE("displacement decoding refuses ramps it cannot hold", "[model][codec]"
         CHECK(code_of(kind, payload) == ws::ErrorCode::Corrupt);
     }
     SECTION("cut short inside the ramp") {
-        const std::vector<std::byte> cut(encoded.begin(), encoded.end() - 8);
+        const std::vector<std::byte> cut(
+            encoded.begin(), encoded.end() - static_cast<std::ptrdiff_t>(warp_bytes + 8));
         CHECK(code_of(kind, cut) == ws::ErrorCode::Parse);
     }
 }
@@ -324,11 +333,12 @@ TEST_CASE("hollow decoding refuses courses it cannot hold", "[model][codec]") {
     CHECK(code_of(kind, raised) == ws::ErrorCode::Corrupt);
 }
 
-TEST_CASE("version 2 and 3 operations still decode", "[model][codec]") {
-    // The same layouts but for uplifts, which before version 4 had no warp after the loop, and
-    // surface paints, which before version 3 had no course after the loop.
+TEST_CASE("version 2 to 4 operations still decode", "[model][codec]") {
+    // The same layouts but for displacements, which before version 5 had no warp after the ramp,
+    // uplifts, which before version 4 had none after the loop, and surface paints, which before
+    // version 3 had no course after the loop.
     constexpr std::size_t warp_bytes = 8 + 8 + 8 + 1;
-    for (const std::uint8_t version : {std::uint8_t{2}, std::uint8_t{3}}) {
+    for (const std::uint8_t version : {std::uint8_t{2}, std::uint8_t{3}, std::uint8_t{4}}) {
         for (Operation op : samples()) {
             if (const auto* paint = std::get_if<SurfacePaint>(&op);
                 version == 2 && paint != nullptr && paint->course != nullptr) {
@@ -339,9 +349,13 @@ TEST_CASE("version 2 and 3 operations still decode", "[model][codec]") {
             if (e.kind == OperationKind::SurfacePaint && version == 2) {
                 e.payload.resize(e.payload.size() - 4);
             }
-            if (auto* uplift = std::get_if<Uplift>(&op)) {
+            if (auto* uplift = std::get_if<Uplift>(&op); uplift != nullptr && version < 4) {
                 e.payload.resize(e.payload.size() - warp_bytes);
                 uplift->warp = {};
+            }
+            if (auto* displace = std::get_if<Displace>(&op)) {
+                e.payload.resize(e.payload.size() - warp_bytes);
+                displace->warp = {};
             }
             CHECK(unwrap(decode(static_cast<std::uint16_t>(e.kind), e.payload)) == op);
         }

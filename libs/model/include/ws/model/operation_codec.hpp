@@ -16,11 +16,12 @@ namespace ws::model {
 //   shape:    u8 tag (0 sphere: centre xyz, radius; 1 capsule: a xyz, b xyz, radius), f64 each
 //   ShapeOp:  version, u8 combine, u16 material, f64 blend, shape
 //   ramp:     u8 stop count, then per stop f64 height, scale
+//   warp:     u64 seed, f64 amplitude, wavelength, u8 octaves
 //   Displace: version, u8 anchor, u8 pattern, u8 octaves, u64 seed, f64 amplitude, wavelength,
-//             gain, reference radius, ramp
+//             gain, reference radius, ramp, warp
 //   Paint:    version, u16 material, shape
 //   Uplift:   version, f64 height, reference radius, band, u32 vertex count, then per vertex
-//             f64 direction xyz, width
+//             f64 direction xyz, width; then warp
 //   SurfacePaint: version, u16 material, u8 octaves, u64 seed, f64 depth, reference radius, band,
 //             wavelength, u32 loop vertex count, then per vertex f64 direction xyz, width; then
 //             the same for the course
@@ -43,7 +44,7 @@ enum class OperationKind : std::uint8_t {
     Erode = 8,
 };
 
-inline constexpr std::uint8_t operation_format_version = 4;
+inline constexpr std::uint8_t operation_format_version = 5;
 // The oldest version still decoded: version 2 surface paints carry no course.
 inline constexpr std::uint8_t oldest_operation_format_version = 2;
 

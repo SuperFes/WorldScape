@@ -183,7 +183,9 @@ bool is_valid(const Operation& op) {
                                    (o.pattern == Pattern::Rolling || o.pattern == Pattern::Ridged);
                 return known && non_negative(o.amplitude) && positive(o.wavelength) &&
                        o.octaves >= 1 && o.octaves <= 32 && positive(o.gain) && o.gain <= 1.0 &&
-                       positive(o.reference_radius) && valid_ramp(o.ramp) && keeps_order(o);
+                       positive(o.reference_radius) && valid_ramp(o.ramp) && keeps_order(o) &&
+                       valid_warp(o.warp) &&
+                       (o.warp.amplitude == 0.0 || o.anchor == Anchor::Surface);
             },
             [](const Paint& o) {
                 return is_valid(o.shape) && o.material != terrain::material_none;

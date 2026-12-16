@@ -69,6 +69,19 @@ inline constexpr std::size_t max_ramp_stops = 16;
 // The scale a ramp gives at ground `height` metres above its reference radius.
 [[nodiscard]] double ramp_scale(std::span<const RampStop> ramp, double height) noexcept;
 
+// Fractal noise moving the point an outline is measured from along the surface, by at most
+// `amplitude` metres, in octaves from `wavelength` metres halving `octaves` times and keeping only
+// those the sampling can show: an outline measured from the moved point wanders naturally, with
+// bays and headlands at every scale. Operations sharing a warp are moved as one, so outlines
+// nested before stay nested. No amplitude, no warp.
+struct Warp {
+    std::uint64_t seed = 0;
+    double amplitude = 0.0;
+    double wavelength = 1.0;
+    int octaves = 1;
+
+    friend bool operator==(const Warp&, const Warp&) = default;
+};
 // Moves the surface by fractal noise of `amplitude` metres at most. Octaves start at
 // `wavelength` metres and halve; each applies only where the model is sampled finely enough to
 // show it, which is what gives coarser levels of detail the same ground with less detail.
@@ -89,6 +102,9 @@ struct Displace {
     // the amplitude's height, so moved ground keeps its order. Initialized explicitly so
     // designated initializers may leave it out.
     std::vector<RampStop> ramp{}; // NOLINT(readability-redundant-member-init)
+    // Moves where surface noise is read along the surface, so its crests wander rather than
+    // follow the noise's lattice; none by default.
+    Warp warp{};
 
     friend bool operator==(const Displace&, const Displace&) = default;
 };
@@ -99,20 +115,6 @@ struct Paint {
     terrain::MaterialId material = terrain::material_none;
 
     friend bool operator==(const Paint&, const Paint&) = default;
-};
-
-// Fractal noise moving the point an outline is measured from along the surface, by at most
-// `amplitude` metres, in octaves from `wavelength` metres halving `octaves` times and keeping only
-// those the sampling can show: an outline measured from the moved point wanders naturally, with
-// bays and headlands at every scale. Operations sharing a warp are moved as one, so outlines
-// nested before stay nested. No amplitude, no warp.
-struct Warp {
-    std::uint64_t seed = 0;
-    double amplitude = 0.0;
-    double wavelength = 1.0;
-    int octaves = 1;
-
-    friend bool operator==(const Warp&, const Warp&) = default;
 };
 
 // Raises the ground inside a loop on the surface by `height` metres, or lowers it for a negative

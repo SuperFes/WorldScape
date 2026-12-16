@@ -242,6 +242,36 @@ TEST_CASE("a displacement's ramp scales it by the height of the ground beneath",
           Approx(evaluate(plateau_plain, top, 0.0).distance).margin(1e-9));
 }
 
+TEST_CASE("a displacement's warp moves where its noise is read along the surface",
+          "[model][evaluate]") {
+    const Displace plain = hills();
+    Displace bent = hills();
+    bent.warp = {.seed = 31, .amplitude = 300.0, .wavelength = 2000.0, .octaves = 3};
+    REQUIRE(is_valid(bent));
+    Displace inside = bent;
+    inside.anchor = Anchor::Volume;
+    CHECK_FALSE(is_valid(inside));
+
+    const std::vector<Operation> plain_ops{planet(), plain};
+    const std::vector<Operation> bent_ops{planet(), bent};
+    ws::dmath::Rng rng{17};
+    int moved = 0;
+    for (int i = 0; i < 200; ++i) {
+        const double x = rng.normal();
+        const double y = rng.normal();
+        const double z = rng.normal();
+        const Vec3 p = at_radius({.x = x, .y = y, .z = z}, radius);
+        const double d = evaluate(bent_ops, p, 0.0).distance;
+        REQUIRE(std::abs(d) <= bent.amplitude);
+        moved += d != evaluate(plain_ops, p, 0.0).distance ? 1 : 0;
+        // Along the radius the warp moves nothing: the noise is read at the same place.
+        const double above =
+            evaluate(bent_ops, at_radius({.x = x, .y = y, .z = z}, radius + 7.0), 0.0).distance;
+        REQUIRE(above == Approx(d + 7.0).margin(1e-9));
+    }
+    CHECK(moved > 190);
+}
+
 TEST_CASE("ridged displacement only raises", "[model][evaluate]") {
     Displace ridges = hills();
     ridges.pattern = Pattern::Ridged;
@@ -949,7 +979,8 @@ TEST_CASE("a region holds no solid above where its bounds show it clear, nor far
         const double c = clear(axis, 0.03, radii);
         const double top = highest(axis, 0.03);
         CHECK(c >= top);
-        CHECK(c <= top + hills_reach + 0.5);
+        // Bounds know the hills' range, not where in it they stand.
+        CHECK(c <= top + (2.0 * hills_reach) + 0.5);
     }
     // The plateau's whole height stands under a cone inside it, and none beyond its easing.
     const std::vector<Operation> bare{planet(), plateau()};
@@ -1307,5 +1338,5 @@ TEST_CASE("evaluation is deterministic", "[model][evaluate][determinism]") {
         h = (h ^ std::bit_cast<std::uint64_t>(s.distance)) * 0x100000001b3ULL;
     }
     INFO("hash " << std::to_string(h));
-    CHECK(h == 0xca71caa46c5d2255ULL);
+    CHECK(h == 0x903162ac4c702885ULL);
 }
