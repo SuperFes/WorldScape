@@ -236,9 +236,27 @@ TEST_CASE("a region refined from another finds the same ground", "[model][ground
     for (const Vec3& d : within_cone(pole, cone, 60, 6)) {
         const Evaluator column = field.within(Sector{.axis = d, .cone = 0.0, .radii = range});
         const double g = unwrap(field.ground(d));
-        CHECK(unwrap(column.ground(d)) == Approx(g).margin(1e-6));
+        CHECK(unwrap(column.ground(d)) == g);
         CHECK(unwrap(field.ground(d)) == g);
     }
+}
+
+TEST_CASE("overlapping regions find exactly the same ground where they meet", "[model][ground]") {
+    // Neighbouring patches stand on the same lattice vertices along their seam, so must agree to
+    // the bit.
+    const std::vector<Operation> ops = generated();
+    const Vec3 pole{.z = 1.0};
+    const Vec3 east = ws::dmath::normalized({.x = 0.15, .z = 1.0});
+    const Evaluator a(ops, Sector{.axis = pole, .cone = 0.2, .radii = range}, 2.0);
+    const Evaluator b(ops, Sector{.axis = east, .cone = 0.12, .radii = range}, 2.0);
+    int shared = 0;
+    for (const Vec3& d : within_cone(pole, 0.2, 400, 8)) {
+        if (angle_between(east, d) <= 0.12) {
+            REQUIRE(unwrap(a.ground(d)) == unwrap(b.ground(d)));
+            ++shared;
+        }
+    }
+    CHECK(shared > 50);
 }
 
 TEST_CASE("spheres about the centre combine into the ground directly", "[model][ground]") {

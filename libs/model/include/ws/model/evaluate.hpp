@@ -61,6 +61,9 @@ public:
     [[nodiscard]] Evaluator within(const Sector& part) const;
 
     [[nodiscard]] FieldSample operator()(const Vec3& p) const;
+    // The region made ready for, as a sector, and how far apart it is sampled.
+    [[nodiscard]] const Sector& region() const noexcept { return sector_; }
+    [[nodiscard]] double spacing() const noexcept { return spacing_; }
 
     // Whether the operations acting in the region make a height field: ground lying at one radius
     // above each direction, as everything generation makes does. Shapes other than spheres about
