@@ -7,8 +7,8 @@
 #include <limits>
 #include <numeric>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace ws::mesh {
 
@@ -112,21 +112,21 @@ bool is_closed(const TriangleMesh& mesh) {
         return false;
     }
     // Each directed edge once, and its reverse exactly once.
-    std::unordered_map<std::uint64_t, std::uint32_t> directed;
+    std::vector<std::uint64_t> directed;
     directed.reserve(mesh.triangles.size() * 3);
     for (const Triangle& t : mesh.triangles) {
         for (std::size_t k = 0; k < 3; ++k) {
-            const std::uint32_t from = t.corners[k];
-            const std::uint32_t to = t.corners[(k + 1) % 3];
-            if (++directed[edge_key(from, to)] > 1) {
-                return false;
-            }
+            directed.push_back(edge_key(t.corners[k], t.corners[(k + 1) % 3]));
         }
     }
-    return std::ranges::all_of(directed, [&](const auto& entry) {
-        const auto from = static_cast<std::uint32_t>(entry.first >> 32U);
-        const auto to = static_cast<std::uint32_t>(entry.first & 0xFFFF'FFFFU);
-        return directed.contains(edge_key(to, from));
+    std::ranges::sort(directed);
+    if (std::ranges::adjacent_find(directed) != directed.end()) {
+        return false;
+    }
+    return std::ranges::all_of(directed, [&](std::uint64_t edge) {
+        const auto from = static_cast<std::uint32_t>(edge >> 32U);
+        const auto to = static_cast<std::uint32_t>(edge & 0xFFFF'FFFFU);
+        return std::ranges::binary_search(directed, edge_key(to, from));
     });
 }
 

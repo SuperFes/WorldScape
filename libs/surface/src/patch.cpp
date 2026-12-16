@@ -119,15 +119,14 @@ Result<mesh::Solid> ground_in_box(const model::Evaluator& field, const geodesic:
     radii.reserve(vertices.size());
     beneath.reserve(vertices.size());
     for (const LatticeVertex& v : vertices) {
-        const Vec3 d = geodesic::Lattice::direction(v);
-        const auto g = local.ground(d);
+        const auto g = local.surface(geodesic::Lattice::direction(v), 0.25 * local.spacing());
         if (!g) {
             return make_error(ErrorCode::NotFound,
                               "no ground found under a box: outside the field's radii, or no "
                               "height field there");
         }
-        radii.push_back(*g);
-        beneath.push_back(local(d * (*g - (0.25 * local.spacing()))).material);
+        radii.push_back(g->radius);
+        beneath.push_back(g->beneath.material);
     }
     const auto [lowest, highest] = std::ranges::minmax(radii);
     // Facets sag below their corners by far less than the lattice's spacing.

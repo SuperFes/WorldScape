@@ -74,6 +74,14 @@ public:
     // where operator() turns from open space to solid. Nothing where no ground stands within the
     // region's radii, or where the region is no height field.
     [[nodiscard]] std::optional<double> ground(const Vec3& direction) const;
+    struct GroundSample {
+        double radius = 0.0;
+        // The field `depth` below the ground.
+        FieldSample beneath;
+    };
+    // The ground above `direction` as ground() finds it, and the field `depth` below it as
+    // operator() gives it there, reading what depends on the direction alone once for both.
+    [[nodiscard]] std::optional<GroundSample> surface(const Vec3& direction, double depth) const;
     // What operator() can give anywhere in the region.
     [[nodiscard]] FieldBound bound() const;
     // A radius above which the region holds no solid, as far as its bounds show: never below the
@@ -103,6 +111,7 @@ private:
 
     Evaluator(std::shared_ptr<const std::vector<Operation>> ops, const Box& box,
               const Sector& sector, double spacing);
+    struct DirectionTerms;
     void prepare_all();
     // The operations before `end` that act within the region. Folds of these ending at any
     // earlier operation are prepared for too when `any_end` is set.
@@ -122,16 +131,16 @@ private:
                                           const Box& box, const Sector& sector) const;
     // The field the active operations before `end` make at p.
     [[nodiscard]] FieldSample fold(std::span<const Active> active, std::uint32_t end, const Vec3& p,
-                                   double spacing) const;
+                                   double spacing, DirectionTerms& terms) const;
     // The radius each of `active` acts at for p, each operation moving the ground moving all
     // before it.
     [[nodiscard]] std::vector<double> acting_radii(std::span<const Active> active, const Vec3& p,
-                                                   double spacing) const;
+                                                   double spacing, DirectionTerms& terms) const;
     // The ground along unit direction `d` made by the active operations before `end`, as ground()
     // finds it; operations that keep no height field are passed over.
     [[nodiscard]] std::optional<double> ground_along(std::span<const Active> active,
                                                      std::uint32_t end, const Vec3& d,
-                                                     double spacing) const;
+                                                     double spacing, DirectionTerms& terms) const;
     // How far the erosion raises the ground along unit direction `up`.
     [[nodiscard]] double erosion(const Erode& o, std::uint32_t op, const Vec3& up,
                                  double spacing) const;

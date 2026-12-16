@@ -197,6 +197,28 @@ TEST_CASE("the ground worked out directly is where the field turns solid", "[mod
     }
 }
 
+TEST_CASE("the ground and the field beneath it read together are what each gives alone",
+          "[model][ground]") {
+    const std::vector<Operation> ops = generated();
+    const Vec3 pole{.z = 1.0};
+    const Evaluator field(ops, Sector{.axis = pole, .cone = cone, .radii = range}, 1.0);
+    std::vector<int> seen(3, 0);
+    for (const Vec3& d : within_cone(pole, cone, 400, 6)) {
+        for (const double depth : {0.25, 3.0}) {
+            const Evaluator::GroundSample s = unwrap(field.surface(d, depth));
+            const double g = unwrap(field.ground(d));
+            REQUIRE(s.radius == g);
+            const FieldSample beneath = field(d * (g - depth));
+            REQUIRE(s.beneath.material == beneath.material);
+            REQUIRE(s.beneath.distance == Approx(beneath.distance).margin(1e-9));
+            ++seen.at(s.beneath.material);
+        }
+    }
+    // Both the rock and the plateau's paint lie beneath somewhere.
+    CHECK(seen.at(rock) > 0);
+    CHECK(seen.at(2) > 0);
+}
+
 TEST_CASE("the ground follows a hollow sinking across the edge of its band", "[model][ground]") {
     // Hills carry the ground in and out of the hollow's band, 3 m either side of the reference:
     // sunk within it, standing where it was beyond, and held at the band's edges between.
@@ -324,6 +346,7 @@ TEST_CASE("surfaces facing any way make no height field", "[model][ground]") {
                                            .material = rock});
     CHECK_FALSE(boulder.height_field());
     CHECK_FALSE(boulder.ground(up));
+    CHECK_FALSE(boulder.surface(up, 1.0));
     Displace rough = std::get<Displace>(world()[2]);
     rough.anchor = Anchor::Volume;
     CHECK_FALSE(with(rough).height_field());

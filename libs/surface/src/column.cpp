@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
-#include <map>
 #include <utility>
 
 namespace ws::surface {
@@ -20,17 +19,21 @@ using Edge = std::pair<LatticeVertex, LatticeVertex>;
 // reverse no triangle of the region has.
 std::vector<Edge> outline(const geodesic::Lattice& lattice,
                           std::span<const LatticeTriangle> triangles) {
-    std::map<Edge, int> edges;
+    std::vector<Edge> edges;
+    edges.reserve(3 * triangles.size());
     for (const LatticeTriangle& t : triangles) {
         const auto c = lattice.corners(t);
         for (std::size_t k = 0; k < c.size(); ++k) {
-            ++edges[{c.at(k), c.at((k + 1) % c.size())}];
+            edges.emplace_back(c.at(k), c.at((k + 1) % c.size()));
         }
     }
+    std::ranges::sort(edges);
+    const auto [first, last] = std::ranges::unique(edges);
+    edges.erase(first, last);
     std::vector<Edge> out;
-    for (const auto& [edge, count] : edges) {
-        if (!edges.contains({edge.second, edge.first})) {
-            out.push_back(edge);
+    for (const Edge& e : edges) {
+        if (!std::ranges::binary_search(edges, Edge{e.second, e.first})) {
+            out.push_back(e);
         }
     }
     return out;
@@ -44,14 +47,13 @@ std::vector<LatticeTriangle> without_pinches(const geodesic::Lattice& lattice,
     const auto [first, last] = std::ranges::unique(region);
     region.erase(first, last);
     while (true) {
-        // A vertex leaving the outline more than once is where the region touches itself.
-        std::map<LatticeVertex, int> leaving;
-        for (const Edge& e : outline(lattice, region)) {
-            ++leaving[e.first];
-        }
+        // A vertex leaving the outline more than once is where the region touches itself: the
+        // outline comes sorted, so its edges leaving one vertex lie together.
+        const std::vector<Edge> edges = outline(lattice, region);
         std::vector<LatticeTriangle> added;
-        for (const auto& [v, count] : leaving) {
-            if (count > 1) {
+        for (std::size_t k = 1; k < edges.size(); ++k) {
+            if (edges[k].first == edges[k - 1].first) {
+                const LatticeVertex& v = edges[k].first;
                 for (const LatticeTriangle& t : lattice.around(v)) {
                     if (!std::ranges::binary_search(region, t)) {
                         added.push_back(t);
@@ -111,9 +113,9 @@ Result<mesh::TriangleMesh> column(const geodesic::Lattice& lattice,
     if (edges.empty()) {
         return make_error(ErrorCode::InvalidArgument, "a column's triangles have no outline");
     }
-    std::map<LatticeVertex, int> leaving;
-    for (const Edge& e : edges) {
-        if (++leaving[e.first] > 1) {
+    // The outline comes sorted, so edges leaving one vertex lie together.
+    for (std::size_t k = 1; k < edges.size(); ++k) {
+        if (edges[k].first == edges[k - 1].first) {
             return make_error(ErrorCode::InvalidArgument,
                               "a column's triangles touch themselves at a vertex");
         }
