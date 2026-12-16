@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -103,4 +104,193 @@ TEST_CASE("no ground where the range is all open or all solid", "[model][ground]
     CHECK_FALSE(ground_radii(ops, up, {.lo = radius + 200.0, .hi = radius + 300.0}, 5.0)[0]);
     CHECK_FALSE(ground_radii(ops, up, {.lo = radius - 300.0, .hi = radius - 200.0}, 5.0)[0]);
     CHECK(ground_radii(ops, std::vector<Vec3>{}, range, 5.0).empty());
+}
+
+namespace {
+
+// Everything generation lays down, in its order: a plateau, a valley through it, hills scaled
+// by height, gullies, a channel, a pond and paints.
+std::vector<Operation> generated() {
+    const Warp wander{.seed = 31, .amplitude = 8.0, .wavelength = 30.0, .octaves = 8};
+    std::vector<Operation> ops = world();
+    auto& plateau = std::get<Uplift>(ops[1]);
+    plateau.warp = wander;
+    auto& hills = std::get<Displace>(ops[2]);
+    hills.ramp = {{.height = -20.0, .scale = 0.4}, {.height = 60.0, .scale = 1.0}};
+    hills.warp = wander;
+    // Taken before inserting, which moves the operations.
+    const std::shared_ptr<const SurfaceLoop> plateau_loop = plateau.loop;
+    const std::vector<Vec3> course{{.x = -0.3, .y = 0.05, .z = 1.0},
+                                   {.x = 0.0, .y = -0.02, .z = 1.0},
+                                   {.x = 0.3, .y = 0.08, .z = 1.0}};
+    ops.insert(ops.begin() + 2, test::valley(course, {.width = 40.0,
+                                                      .floor = 6.0,
+                                                      .rise = 20.0,
+                                                      .bed_from = 1010.0,
+                                                      .bed_to = 1002.0,
+                                                      .top_radius = 1150.0}));
+    ops.emplace_back(
+        Erode{.seed = 9,
+              .amplitude = 4.0,
+              .wavelength = 80.0,
+              .octaves = 6,
+              .gain = 0.5,
+              .full_slope = 0.2,
+              .foot_height = -20.0,
+              .peak_height = 40.0,
+              .reference_radius = radius,
+              .ramp = {{.height = 0.0, .scale = 0.5}, {.height = 50.0, .scale = 1.0}}});
+    ops.emplace_back(test::valley(course, {.width = 8.0,
+                                           .floor = 2.0,
+                                           .rise = 1.0,
+                                           .bed_from = 1008.0,
+                                           .bed_to = 1000.0,
+                                           .top_radius = 1150.0}));
+    ops.emplace_back(test::hollow({{.x = -0.1, .y = 0.2, .z = 1.0},
+                                   {.x = 0.05, .y = 0.25, .z = 1.0},
+                                   {.x = 0.15, .y = 0.2, .z = 1.0}},
+                                  {.width = 25.0, .floor = 5.0, .depth = 4.0, .band = 100.0}));
+    ops.emplace_back(SurfacePaint{.loop = plateau_loop,
+                                  .material = 2,
+                                  .depth = 2.0,
+                                  .reference_radius = radius,
+                                  .band = 100.0,
+                                  .seed = 77,
+                                  .wavelength = 10.0,
+                                  .octaves = 6});
+    return ops;
+}
+
+// Directions spread over a cone about `axis`.
+std::vector<Vec3> within_cone(const Vec3& axis, double cone, int count, std::uint64_t seed) {
+    ws::dmath::Rng rng{seed};
+    std::vector<Vec3> out;
+    while (out.size() < static_cast<std::size_t>(count)) {
+        const Vec3 d =
+            ws::dmath::normalized(Vec3{.x = rng.normal(), .y = rng.normal(), .z = rng.normal()});
+        if (angle_between(axis, d) <= cone) {
+            out.push_back(d);
+        }
+    }
+    return out;
+}
+
+constexpr double cone = 0.4;
+
+} // namespace
+
+TEST_CASE("the ground worked out directly is where the field turns solid", "[model][ground]") {
+    const std::vector<Operation> ops = generated();
+    const Vec3 pole{.z = 1.0};
+    const auto directions = within_cone(pole, cone, 400, 4);
+    for (const double spacing : {1.0, 4.0}) {
+        const Evaluator field(ops, Sector{.axis = pole, .cone = cone, .radii = range}, spacing);
+        REQUIRE(field.height_field());
+        const auto searched = ground_radii(ops, directions, range, spacing);
+        for (std::size_t i = 0; i < directions.size(); ++i) {
+            const Vec3& d = directions[i];
+            const double g = unwrap(field.ground(d));
+            REQUIRE(g == Approx(unwrap(searched[i])).margin(1e-5));
+            REQUIRE(field(d * (g - 1e-4)).distance <= 0.0);
+            REQUIRE(field(d * (g + 1e-4)).distance > 0.0);
+        }
+    }
+}
+
+TEST_CASE("the ground follows a hollow sinking across the edge of its band", "[model][ground]") {
+    // Hills carry the ground in and out of the hollow's band, 3 m either side of the reference:
+    // sunk within it, standing where it was beyond, and held at the band's edges between.
+    std::vector<Operation> ops{world().front()};
+    ops.emplace_back(Displace{.seed = 2,
+                              .anchor = Anchor::Surface,
+                              .pattern = Pattern::Rolling,
+                              .amplitude = 6.0,
+                              .wavelength = 200.0,
+                              .octaves = 4,
+                              .gain = 0.5,
+                              .reference_radius = radius});
+    ops.emplace_back(test::hollow({{.x = -0.1, .z = 1.0}, {.x = 0.1, .z = 1.0}},
+                                  {.width = 60.0, .floor = 20.0, .depth = 4.0, .band = 3.0}));
+    const Vec3 pole{.z = 1.0};
+    const auto directions = within_cone(pole, 0.15, 200, 5);
+    const Evaluator field(ops, Sector{.axis = pole, .cone = 0.15, .radii = range}, 1.0);
+    // Where the band's top cuts ground just above it from the hollow below, a sliver too thin
+    // for a search a spacing at a time to see is still the outermost solid.
+    for (const Vec3& d : directions) {
+        const double g = unwrap(field.ground(d));
+        REQUIRE(field(d * (g - 1e-4)).distance <= 0.0);
+        // Finely just above it, then a metre at a time.
+        for (int step = 0; step < 2000; ++step) {
+            REQUIRE(field(d * (g + 1e-4 + (step * 0.005))).distance > 0.0);
+        }
+        for (int step = 10; g + step <= range.hi; ++step) {
+            REQUIRE(field(d * (g + step)).distance > 0.0);
+        }
+    }
+}
+
+TEST_CASE("a region refined from another finds the same ground", "[model][ground]") {
+    const std::vector<Operation> ops = generated();
+    const Vec3 pole{.z = 1.0};
+    const Evaluator field(ops, Sector{.axis = pole, .cone = cone, .radii = range}, 2.0);
+    for (const Vec3& d : within_cone(pole, cone, 60, 6)) {
+        const Evaluator column = field.within(Sector{.axis = d, .cone = 0.0, .radii = range});
+        const double g = unwrap(field.ground(d));
+        CHECK(unwrap(column.ground(d)) == Approx(g).margin(1e-6));
+        CHECK(unwrap(field.ground(d)) == g);
+    }
+}
+
+TEST_CASE("spheres about the centre combine into the ground directly", "[model][ground]") {
+    const Vec3 up{.z = 1.0};
+    const auto ground = [&](std::vector<Operation> ops) {
+        return Evaluator(ops, Sector{.axis = up, .cone = 0.0, .radii = {.lo = 0.0, .hi = 2000.0}},
+                         1.0)
+            .ground(up);
+    };
+    const auto sphere = [](double r, Combine c) {
+        return ShapeOp{.shape = Sphere{.centre = {}, .radius = r}, .combine = c, .material = rock};
+    };
+    CHECK(ground({sphere(radius, Combine::Add), sphere(1200.0, Combine::Add)}) == 1200.0);
+    CHECK(ground({sphere(radius, Combine::Add), sphere(900.0, Combine::Intersect)}) == 900.0);
+    // A hollow core leaves the ground over it; cutting everything leaves none.
+    CHECK(ground({sphere(radius, Combine::Add), sphere(500.0, Combine::Subtract)}) == radius);
+    CHECK_FALSE(ground({sphere(radius, Combine::Add), sphere(1100.0, Combine::Subtract)}));
+    CHECK_FALSE(ground({}));
+}
+
+TEST_CASE("no ground outside the region's radii", "[model][ground]") {
+    const std::vector<Operation> ops = world();
+    const Vec3 up{.z = 1.0};
+    const auto at = [&](Interval radii) {
+        return Evaluator(ops, Sector{.axis = up, .cone = 0.0, .radii = radii}, 1.0).ground(up);
+    };
+    CHECK(at(range));
+    CHECK_FALSE(at({.lo = radius + 200.0, .hi = radius + 300.0}));
+    CHECK_FALSE(at({.lo = radius - 300.0, .hi = radius - 200.0}));
+}
+
+TEST_CASE("surfaces facing any way make no height field", "[model][ground]") {
+    const Vec3 up{.z = 1.0};
+    const Sector region{.axis = up, .cone = 0.1, .radii = range};
+    const auto with = [&](const Operation& op) {
+        std::vector<Operation> ops = world();
+        ops.push_back(op);
+        return Evaluator(ops, region, 1.0);
+    };
+    const Vec3 above = up * (radius + 50.0);
+    const Evaluator boulder = with(ShapeOp{.shape = Sphere{.centre = above, .radius = 20.0},
+                                           .combine = Combine::Add,
+                                           .material = rock});
+    CHECK_FALSE(boulder.height_field());
+    CHECK_FALSE(boulder.ground(up));
+    Displace rough = std::get<Displace>(world()[2]);
+    rough.anchor = Anchor::Volume;
+    CHECK_FALSE(with(rough).height_field());
+    // A shape acting nowhere in the region leaves its ground as it was.
+    const Evaluator far = with(ShapeOp{.shape = Sphere{.centre = above * -1.0, .radius = 20.0},
+                                       .combine = Combine::Add,
+                                       .material = rock});
+    CHECK(far.height_field());
+    CHECK(far.ground(up) == Evaluator(world(), region, 1.0).ground(up));
 }

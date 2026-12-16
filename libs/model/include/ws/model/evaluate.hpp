@@ -62,6 +62,15 @@ public:
 
     [[nodiscard]] FieldSample operator()(const Vec3& p) const;
 
+    // Whether the operations acting in the region make a height field: ground lying at one radius
+    // above each direction, as everything generation makes does. Shapes other than spheres about
+    // the centre, blended shapes and volume noise make surfaces that may face any way.
+    [[nodiscard]] bool height_field() const;
+    // The outermost radius where the ground stands above `direction`, one of the region's, worked
+    // out from the operations in history order rather than searched for: within a micrometre of
+    // where operator() turns from open space to solid. Nothing where no ground stands within the
+    // region's radii, or where the region is no height field.
+    [[nodiscard]] std::optional<double> ground(const Vec3& direction) const;
     // What operator() can give anywhere in the region.
     [[nodiscard]] FieldBound bound() const;
     // A radius above which the region holds no solid, as far as its bounds show: never below the

@@ -483,44 +483,62 @@ std::optional<Interval> lift_range(const Operation& op, const Evaluator::LoopReg
         op);
 }
 
+// Where the valley's arc `e` lies across `direction`: the radius of its surface there and how far
+// inside its width the direction is. Nothing when its width does not hold the direction.
+struct ValleyAcross {
+    double surface = 0.0;
+    double inside = 0.0;
+};
+
+std::optional<ValleyAcross> valley_across(const Valley& o, std::uint32_t e, const Vec3& direction) {
+    const SurfacePath::EdgePoint at = o.course->edge_point(e, direction);
+    const double across = at.angle * o.reference_radius;
+    const double width = o.course->width_at(e, at.along);
+    if (!(across < width)) {
+        return std::nullopt;
+    }
+    const ValleySection& a = (*o.sections)[e];
+    const ValleySection& b = (*o.sections)[e + 1];
+    const auto lerp = [&](double from, double to) { return from + (at.along * (to - from)); };
+    const double floor = lerp(a.floor, b.floor);
+    const double wall = std::clamp((across - floor) / (width - floor), 0.0, 1.0);
+    return ValleyAcross{.surface = lerp(a.bed_radius, b.bed_radius) +
+                                   (lerp(a.rise, b.rise) * incline(wall)),
+                        .inside = width - across};
+}
+
 // How far into the valley's cut p lies, positive inside it, from the arcs among `edges` whose
 // width holds p: the most any of them gives. Nothing when none holds it. `r` is the length of p.
 std::optional<double> valley_cut(const Valley& o, std::span<const std::uint32_t> edges,
                                  const Vec3& p, double r) {
-    const SurfacePath& course = *o.course;
-    const std::vector<ValleySection>& sections = *o.sections;
     const Vec3 direction = dmath::normalized(p);
     std::optional<double> cut;
     for (const std::uint32_t e : edges) {
-        const SurfacePath::EdgePoint at = course.edge_point(e, direction);
-        const double across = at.angle * o.reference_radius;
-        const double width = course.width_at(e, at.along);
-        if (!(across < width)) {
-            continue;
+        if (const auto v = valley_across(o, e, direction)) {
+            const double inside = std::min({r - v->surface, v->inside, o.top_radius - r});
+            cut = cut ? std::max(*cut, inside) : inside;
         }
-        const ValleySection& a = sections[e];
-        const ValleySection& b = sections[e + 1];
-        const auto lerp = [&](double from, double to) { return from + (at.along * (to - from)); };
-        const double floor = lerp(a.floor, b.floor);
-        const double wall = std::clamp((across - floor) / (width - floor), 0.0, 1.0);
-        const double surface =
-            lerp(a.bed_radius, b.bed_radius) + (lerp(a.rise, b.rise) * incline(wall));
-        const double inside = std::min({r - surface, width - across, o.top_radius - r});
-        cut = cut ? std::max(*cut, inside) : inside;
     }
     return cut;
 }
 
-// How far the hollow sinks the surface at p, from the arcs among `edges` whose width holds p:
-// the most any of them gives. `r` is the length of p.
-double hollow_depth(const Hollow& o, std::span<const std::uint32_t> edges, const Vec3& p,
-                    double r) {
-    if (!(std::abs(r - o.reference_radius) <= o.band)) {
-        return 0.0;
+// The lowest surface of the valley's arcs among `edges` whose width holds the direction.
+std::optional<double> valley_surface(const Valley& o, std::span<const std::uint32_t> edges,
+                                     const Vec3& direction) {
+    std::optional<double> lowest;
+    for (const std::uint32_t e : edges) {
+        if (const auto v = valley_across(o, e, direction)) {
+            lowest = lowest ? std::min(*lowest, v->surface) : v->surface;
+        }
     }
+    return lowest;
+}
+
+// How far the hollow sinks the surface along `direction` within its band, from the arcs among
+// `edges` whose width holds it: the most any of them gives.
+double hollow_sink(const Hollow& o, std::span<const std::uint32_t> edges, const Vec3& direction) {
     const SurfacePath& course = *o.course;
     const std::vector<HollowSection>& sections = *o.sections;
-    const Vec3 direction = dmath::normalized(p);
     double deepest = 0.0;
     for (const std::uint32_t e : edges) {
         const SurfacePath::EdgePoint at = course.edge_point(e, direction);
@@ -539,6 +557,15 @@ double hollow_depth(const Hollow& o, std::span<const std::uint32_t> edges, const
     return deepest;
 }
 
+// How far the hollow sinks the surface at p. `r` is the length of p.
+double hollow_depth(const Hollow& o, std::span<const std::uint32_t> edges, const Vec3& p,
+                    double r) {
+    if (!(std::abs(r - o.reference_radius) <= o.band)) {
+        return 0.0;
+    }
+    return hollow_sink(o, edges, dmath::normalized(p));
+}
+
 // The last warp worked out at a point, as operations sharing one ask for it again and again.
 struct WarpCache {
     const Warp* warp = nullptr;
@@ -555,6 +582,18 @@ struct WarpCache {
     }
 };
 
+// How far across its easing the uplift raises the ground along `direction`, from 0 to 1.
+double uplift_ease(const Uplift& o, const Evaluator::LoopRegion& region, const Vec3& direction,
+                   double spacing, WarpCache& warps) {
+    if (region.settled) {
+        return 1.0;
+    }
+    const SurfaceLoop::Nearest n =
+        o.loop->nearest(warps.at(o.warp, direction, o.reference_radius, spacing), region.edges);
+    const double t = std::clamp(0.5 - ((n.signed_angle * o.reference_radius) / n.width), 0.0, 1.0);
+    return incline(t);
+}
+
 // `r` is the length of p.
 double uplift_height(const Uplift& o, const Evaluator::LoopRegion& region, const Vec3& p, double r,
                      double spacing, WarpCache& warps) {
@@ -562,16 +601,44 @@ double uplift_height(const Uplift& o, const Evaluator::LoopRegion& region, const
     if (weight == 0.0) {
         return 0.0;
     }
-    double ease = 1.0;
-    if (!region.settled) {
-        const Vec3 d = dmath::normalized(p);
-        const SurfaceLoop::Nearest n =
-            o.loop->nearest(warps.at(o.warp, d, o.reference_radius, spacing), region.edges);
-        const double t =
-            std::clamp(0.5 - ((n.signed_angle * o.reference_radius) / n.width), 0.0, 1.0);
-        ease = incline(t);
+    return o.height * uplift_ease(o, region, dmath::normalized(p), spacing, warps) * weight;
+}
+
+// How closely ground() finds where the ground stands.
+constexpr double ground_tolerance = 1.0e-6;
+
+// The radius r within `bracket` where r - lift(r) = h: where ground at h stands once raised by a
+// lift read at its new height. The lift lies within the bracket's distances from h and changes
+// more slowly than the radius, so there is exactly one; it is found by secant steps, halving the
+// bracket instead wherever a step would leave it.
+template <typename Lift>
+double raised_to(double h, Interval bracket, const Lift& lift) {
+    constexpr int most_steps = 64;
+    const auto miss = [&](double r) { return r - lift(r) - h; };
+    double lo = bracket.lo;
+    double hi = bracket.hi;
+    // Start from h, where the miss is minus the lift, and the fixed point it gives.
+    double a = h;
+    double fa = -lift(h);
+    double b = std::clamp(h - fa, lo, hi);
+    for (int step = 0; step < most_steps; ++step) {
+        const double fb = miss(b);
+        if (std::abs(fb) <= ground_tolerance) {
+            return b;
+        }
+        (fb < 0.0 ? lo : hi) = b;
+        if (hi - lo <= ground_tolerance) {
+            return 0.5 * (lo + hi);
+        }
+        double next = fb != fa ? b - (fb * (b - a) / (fb - fa)) : 0.5 * (lo + hi);
+        if (!std::isfinite(next) || next <= lo || next >= hi) {
+            next = 0.5 * (lo + hi);
+        }
+        a = b;
+        fa = fb;
+        b = next;
     }
-    return o.height * ease * weight;
+    return b;
 }
 
 // How far past its loop the paint reaches at p, as a share of the width there: fractal noise
@@ -1028,6 +1095,124 @@ double Evaluator::erosion(const Erode& o, std::uint32_t op, const Vec3& p, doubl
     return scale * o.amplitude * e / noise::amplitude_bound(fractal);
 }
 // NOLINTEND(misc-no-recursion)
+
+namespace {
+
+// Whether the operation leaves ground lying at one radius above each direction.
+bool keeps_height_field(const Operation& op) noexcept {
+    if (const auto* o = std::get_if<ShapeOp>(&op)) {
+        const auto* sphere = std::get_if<Sphere>(&o->shape);
+        return sphere != nullptr && sphere->centre == Vec3{} && o->blend == 0.0;
+    }
+    if (const auto* o = std::get_if<Displace>(&op)) {
+        return o->anchor == Anchor::Surface;
+    }
+    return true;
+}
+
+// The outermost solid once a sphere about the centre is combined with ground whose outermost
+// solid is `h`.
+std::optional<double> combined(const ShapeOp& o, std::optional<double> h) {
+    const double r = std::get<Sphere>(o.shape).radius;
+    switch (o.combine) {
+    case Combine::Add:
+        return h ? std::max(*h, r) : r;
+    case Combine::Subtract:
+        // Ground above the sphere stands over a hollow; nothing stands where none does.
+        return h && *h > r ? h : std::nullopt;
+    case Combine::Intersect:
+        return h ? std::optional{std::min(*h, r)} : std::nullopt;
+    }
+    return h;
+}
+
+// Where ground at `before` stands once a hollow sinks it by `sink` within its band: beyond the
+// band it stands where it was, and below the band its foot is the last radius still solid.
+double hollowed(const Hollow& o, double sink, double before) noexcept {
+    if (sink == 0.0) {
+        return before;
+    }
+    const double foot = o.reference_radius - o.band;
+    const double top = o.reference_radius + o.band;
+    double outer = before > top ? before : std::min(before, foot);
+    if (before - sink >= foot) {
+        outer = std::max(outer, std::min(before - sink, top));
+    }
+    return outer;
+}
+
+} // namespace
+
+bool Evaluator::height_field() const {
+    return std::ranges::all_of(active_, [&](const Active& a) {
+        const Operation& op = (*ops_)[a.op];
+        if (keeps_height_field(op)) {
+            return true;
+        }
+        // Anything else may act here only where it turns no solid open nor open solid.
+        const Box at = box_of(Sector{.axis = sector_.axis, .cone = sector_.cone, .radii = a.radii});
+        return !influence(op).intersects(at);
+    });
+}
+
+std::optional<double> Evaluator::ground(const Vec3& direction) const {
+    if (!height_field()) {
+        return std::nullopt;
+    }
+    const Vec3 d = dmath::normalized(direction);
+    WarpCache warps;
+    // The outermost solid so far, from the first operation on; nothing while none is solid.
+    std::optional<double> h;
+    for (const Active& a : active_) {
+        const Operation& op = (*ops_)[a.op];
+        if (!keeps_height_field(op)) {
+            continue;
+        }
+        if (const auto* o = std::get_if<ShapeOp>(&op)) {
+            h = combined(*o, h);
+            continue;
+        }
+        if (!h) {
+            continue;
+        }
+        const double before = *h;
+        std::visit(
+            Overloaded{
+                [&](const Displace& o) {
+                    h = before +
+                        (height(o, d, spacing_) * ramp_scale(o.ramp, before - o.reference_radius));
+                },
+                [&](const Uplift& o) {
+                    const double raise = o.height * uplift_ease(o, a.loop, d, spacing_, warps);
+                    const double low = before + std::min(raise, 0.0);
+                    const double high = before + std::max(raise, 0.0);
+                    h = raised_to(before, {.lo = low, .hi = high},
+                                  [&](double r) { return raise * band_weight(o, r); });
+                },
+                [&](const Erode& o) {
+                    const Interval lift = *lift_range(op, a.loop, a.radii);
+                    h = raised_to(before, {.lo = before + lift.lo, .hi = before + lift.hi},
+                                  [&](double r) { return erosion(o, a.op, d * r, spacing_); });
+                },
+                [&](const Hollow& o) { h = hollowed(o, hollow_sink(o, a.loop.edges, d), before); },
+                [&](const Valley& o) {
+                    // Ground above the top stands over the valley's cut.
+                    if (before <= o.top_radius) {
+                        if (const auto surface = valley_surface(o, a.loop.edges, d)) {
+                            h = std::min(before, *surface);
+                        }
+                    }
+                },
+                [](const auto&) {},
+            },
+            op);
+        h = std::max(*h, 0.0);
+    }
+    if (!h || *h < sector_.radii.lo || *h > sector_.radii.hi) {
+        return std::nullopt;
+    }
+    return h;
+}
 
 namespace {
 
