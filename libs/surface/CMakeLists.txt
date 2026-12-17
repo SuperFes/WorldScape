@@ -7,6 +7,7 @@ ws_add_library(surface
         src/patch_source.cpp
         src/lod_group.cpp
         src/lod_source.cpp
+        src/tile.cpp
     DEPENDS
         ws::core
         ws::dmath
@@ -24,4 +25,5 @@ ws_add_tests(surface
     tests/patch_codec_tests.cpp
     tests/patch_source_tests.cpp
     tests/lod_group_tests.cpp
-    tests/lod_source_tests.cpp)
+    tests/lod_source_tests.cpp
+    tests/tile_tests.cpp)
