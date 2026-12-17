@@ -4,6 +4,8 @@ ws_add_library(mesh
         src/solid.cpp
         src/simplify.cpp
         src/sheet.cpp
+        src/distance.cpp
+        src/cluster_lod.cpp
     DEPENDS
         ws::core
         ws::dmath
@@ -15,4 +17,6 @@ ws_add_tests(mesh
     tests/triangle_mesh_tests.cpp
     tests/solid_tests.cpp
     tests/simplify_tests.cpp
-    tests/sheet_tests.cpp)
+    tests/sheet_tests.cpp
+    tests/distance_tests.cpp
+    tests/cluster_lod_tests.cpp)
