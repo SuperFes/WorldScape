@@ -266,3 +266,22 @@ TEST_CASE("cluster LOD refuses options it cannot honour", "[mesh][cluster_lod]")
         ws::mesh::build_cluster_lod(mesh, ClusterLodOptions{.reference_depth = 0}).has_value());
     CHECK_FALSE(ws::mesh::simplify_group({}, {}, ClusterLodOptions{}).has_value());
 }
+
+TEST_CASE("group_cell_box holds what group_cell puts in the cell", "[mesh][cluster_lod]") {
+    const ClusterLodOptions options = small_groups();
+    for (const std::uint32_t level : {0U, 1U, 5U, 13U}) {
+        for (const Vec3 p :
+             {Vec3{.x = 0.1, .y = -3.7, .z = 12.0}, Vec3{.x = 1e4, .y = -2e3, .z = 7.5},
+              Vec3{.x = -0.001, .y = 0.0, .z = 1e-9}}) {
+            const auto cell = ws::mesh::group_cell({.centre = p, .radius = 1.0}, level, options);
+            const auto box = ws::mesh::group_cell_box(level, cell, options);
+            const double slack = 1e-9 * (1.0 + ws::dmath::length(p));
+            CHECK(p.x >= box.min.x - slack);
+            CHECK(p.y >= box.min.y - slack);
+            CHECK(p.z >= box.min.z - slack);
+            CHECK(p.x <= box.max.x + slack);
+            CHECK(p.y <= box.max.y + slack);
+            CHECK(p.z <= box.max.z + slack);
+        }
+    }
+}

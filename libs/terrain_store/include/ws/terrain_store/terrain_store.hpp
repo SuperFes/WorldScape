@@ -6,6 +6,7 @@
 #include <ws/terrain/chunk.hpp>
 #include <ws/terrain/chunk_layout.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -85,6 +86,20 @@ struct StoredPatch {
     friend bool operator==(const StoredPatch&, const StoredPatch&) = default;
 };
 
+// One level-of-detail group of the ground as the surface layer stores it, its encoding opaque here.
+struct StoredLodGroup {
+    std::uint32_t level = 0;
+    // The group's cell on its level's grid.
+    std::array<std::int64_t, 3> cell{};
+    // Names everything the group was built from; one built otherwise must be rebuilt.
+    std::uint64_t recipe = 0;
+    // Every edit up to this sequence is reflected in it.
+    std::uint64_t edit_sequence = 0;
+    // Initialized explicitly so designated initializers may leave it out.
+    std::vector<std::byte> data{}; // NOLINT(readability-redundant-member-init)
+    friend bool operator==(const StoredLodGroup&, const StoredLodGroup&) = default;
+};
+
 struct StoreStats {
     std::int64_t schema_version = 0;
     std::int64_t chunk_count = 0;
@@ -140,6 +155,12 @@ public:
     [[nodiscard]] Result<std::optional<StoredPatch>> get_patch(spatial::CellKey key);
     // Whether there was a patch to erase.
     [[nodiscard]] Result<bool> erase_patch(spatial::CellKey key);
+    // Inserts or replaces a level-of-detail group.
+    [[nodiscard]] Status put_lod_group(const StoredLodGroup& group);
+    // nullopt when the group was never stored.
+    [[nodiscard]] Result<std::optional<StoredLodGroup>>
+    get_lod_group(std::uint32_t level, const std::array<std::int64_t, 3>& cell);
+
     // Appends to the edit log and returns the new edit's sequence. The bounds must be non-empty
     // and overlap the planet's root.
     [[nodiscard]] Result<std::uint64_t> append_edit(const EditRequest& edit);
@@ -180,6 +201,6 @@ private:
 };
 
 // Bumped by each schema migration; a store at a higher version is refused.
-inline constexpr std::int64_t schema_version = 4;
+inline constexpr std::int64_t schema_version = 5;
 
 } // namespace ws::terrain_store

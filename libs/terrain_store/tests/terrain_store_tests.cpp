@@ -570,3 +570,25 @@ TEST_CASE("planet data survives reopening", "[terrain_store]") {
     auto store = unwrap(TerrainStore::open(file));
     CHECK(unwrap(store.get_planet_data("planet.fields")) == blob);
 }
+
+TEST_CASE("level-of-detail groups are kept by level and cell", "[terrain_store][lod]") {
+    auto store = unwrap(TerrainStore::create_in_memory(first_planet()));
+    const std::array<std::int64_t, 3> cell{-7, 0, 123456789012};
+    CHECK(unwrap(store.get_lod_group(3, cell)) == std::nullopt);
+    const ws::terrain_store::StoredLodGroup first{.level = 3,
+                                                  .cell = cell,
+                                                  .recipe = 0xF00DCAFE12345678ULL,
+                                                  .edit_sequence = 4,
+                                                  .data =
+                                                      std::vector<std::byte>(700, std::byte{9})};
+    REQUIRE(store.put_lod_group(first));
+    CHECK(unwrap(store.get_lod_group(3, cell)) == first);
+    // Another level, or a neighbouring cell, is another group.
+    CHECK(unwrap(store.get_lod_group(4, cell)) == std::nullopt);
+    CHECK(unwrap(store.get_lod_group(3, {-6, 0, 123456789012})) == std::nullopt);
+    ws::terrain_store::StoredLodGroup second = first;
+    second.edit_sequence = 5;
+    second.data = {std::byte{1}};
+    REQUIRE(store.put_lod_group(second));
+    CHECK(unwrap(store.get_lod_group(3, cell)) == second);
+}

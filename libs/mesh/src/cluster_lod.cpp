@@ -383,8 +383,14 @@ double largest_error(std::span<const Cluster> clusters) noexcept {
 
 } // namespace
 
-GroupCell group_cell(const Sphere& bounds, std::uint32_t level,
-                     const ClusterLodOptions& options) noexcept {
+namespace {
+
+struct Grid {
+    double size = 0.0;
+    std::array<double, 3> shift{};
+};
+
+Grid grid_at(std::uint32_t level, const ClusterLodOptions& options) noexcept {
     // Repeated products rather than pow, so every platform gets the same grid.
     double size = options.group_size;
     for (std::uint32_t l = 0; l < level; ++l) {
@@ -392,14 +398,32 @@ GroupCell group_cell(const Sphere& bounds, std::uint32_t level,
     }
     // Irrational steps keep each level's grid from lining up with the ones below.
     const double l = level;
-    const std::array<double, 3> shift{std::fmod(l * 0.6180339887, 1.0),
-                                      std::fmod((l * 0.4142135624) + 0.3, 1.0),
-                                      std::fmod((l * 0.7320508076) + 0.6, 1.0)};
+    return Grid{.size = size,
+                .shift = {std::fmod(l * 0.6180339887, 1.0),
+                          std::fmod((l * 0.4142135624) + 0.3, 1.0),
+                          std::fmod((l * 0.7320508076) + 0.6, 1.0)}};
+}
+
+} // namespace
+
+GroupCell group_cell(const Sphere& bounds, std::uint32_t level,
+                     const ClusterLodOptions& options) noexcept {
+    const Grid grid = grid_at(level, options);
     const auto cell = [&](double v, double s) {
-        return static_cast<std::int64_t>(std::floor((v / size) - s));
+        return static_cast<std::int64_t>(std::floor((v / grid.size) - s));
     };
-    return {cell(bounds.centre.x, shift[0]), cell(bounds.centre.y, shift[1]),
-            cell(bounds.centre.z, shift[2])};
+    return {cell(bounds.centre.x, grid.shift[0]), cell(bounds.centre.y, grid.shift[1]),
+            cell(bounds.centre.z, grid.shift[2])};
+}
+
+BoxBounds group_cell_box(std::uint32_t level, const GroupCell& cell,
+                         const ClusterLodOptions& options) noexcept {
+    const Grid grid = grid_at(level, options);
+    const auto low = [&](std::size_t axis) {
+        return (static_cast<double>(cell.at(axis)) + grid.shift.at(axis)) * grid.size;
+    };
+    const Vec3 min{.x = low(0), .y = low(1), .z = low(2)};
+    return BoxBounds{.min = min, .max = min + Vec3{.x = grid.size, .y = grid.size, .z = grid.size}};
 }
 
 Result<std::vector<Cluster>> split_into_clusters(const TriangleMesh& mesh,

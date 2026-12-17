@@ -31,7 +31,7 @@ log::ChannelId channel() {
 constexpr std::int64_t application_id = 0x57535452;
 
 // Entry i takes the schema from version i to version i + 1.
-constexpr std::array<std::string_view, 4> migrations{
+constexpr std::array<std::string_view, 5> migrations{
     R"sql(
 CREATE TABLE planet (
     id            INTEGER PRIMARY KEY CHECK (id = 1),
@@ -93,6 +93,20 @@ CREATE TABLE patches (
     recipe        INTEGER NOT NULL,
     edit_sequence INTEGER NOT NULL,
     data          BLOB NOT NULL
+) STRICT;
+)sql",
+    R"sql(
+-- The ground's level-of-detail groups, each keyed by its level and its cell on that level's grid,
+-- encoded by the surface layer.
+CREATE TABLE lod_groups (
+    level         INTEGER NOT NULL CHECK (level >= 0),
+    x             INTEGER NOT NULL,
+    y             INTEGER NOT NULL,
+    z             INTEGER NOT NULL,
+    recipe        INTEGER NOT NULL,
+    edit_sequence INTEGER NOT NULL,
+    data          BLOB NOT NULL,
+    PRIMARY KEY (level, x, y, z)
 ) STRICT;
 )sql",
 };
@@ -184,6 +198,8 @@ struct Statements {
     sqlite::Statement put_patch;
     sqlite::Statement get_patch;
     sqlite::Statement erase_patch;
+    sqlite::Statement put_lod;
+    sqlite::Statement get_lod;
 
     static Result<Statements> prepare(sqlite::Database& db) {
         auto put = db.prepare(
@@ -214,9 +230,16 @@ struct Statements {
         auto get_patch =
             db.prepare("SELECT recipe, edit_sequence, data FROM patches WHERE key = ?1");
         auto erase_patch = db.prepare("DELETE FROM patches WHERE key = ?1");
-        for (const auto* each :
-             {&put, &get, &erase, &within, &insert_edit, &insert_edit_cell, &get_edit,
-              &headers_in_cells, &put_data, &get_data, &put_patch, &get_patch, &erase_patch}) {
+        auto put_lod =
+            db.prepare("INSERT INTO lod_groups (level, x, y, z, recipe, edit_sequence, data) "
+                       "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) "
+                       "ON CONFLICT (level, x, y, z) DO UPDATE SET recipe = excluded.recipe, "
+                       "edit_sequence = excluded.edit_sequence, data = excluded.data");
+        auto get_lod = db.prepare("SELECT recipe, edit_sequence, data FROM lod_groups "
+                                  "WHERE level = ?1 AND x = ?2 AND y = ?3 AND z = ?4");
+        for (const auto* each : {&put, &get, &erase, &within, &insert_edit, &insert_edit_cell,
+                                 &get_edit, &headers_in_cells, &put_data, &get_data, &put_patch,
+                                 &get_patch, &erase_patch, &put_lod, &get_lod}) {
             if (!*each) {
                 return std::unexpected{each->error()};
             }
@@ -233,7 +256,9 @@ struct Statements {
                           .get_data = std::move(*get_data),
                           .put_patch = std::move(*put_patch),
                           .get_patch = std::move(*get_patch),
-                          .erase_patch = std::move(*erase_patch)};
+                          .erase_patch = std::move(*erase_patch),
+                          .put_lod = std::move(*put_lod),
+                          .get_lod = std::move(*get_lod)};
     }
 };
 
@@ -1112,6 +1137,67 @@ Result<bool> TerrainStore::erase_patch(spatial::CellKey key) {
         return std::unexpected{std::move(ran.error())};
     }
     return impl_->db.changes() > 0;
+}
+
+Status TerrainStore::put_lod_group(const StoredLodGroup& group) {
+    if (group.edit_sequence >
+        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+        return make_error(ErrorCode::OutOfRange, "edit sequence does not fit the store");
+    }
+    const std::scoped_lock lock{impl_->mutex};
+    const Using put{impl_->statements.put_lod};
+    for (const auto& bound :
+         {put->bind_int(1, static_cast<std::int64_t>(group.level)), put->bind_int(2, group.cell[0]),
+          put->bind_int(3, group.cell[1]), put->bind_int(4, group.cell[2]),
+          put->bind_int(5, std::bit_cast<std::int64_t>(group.recipe)),
+          put->bind_int(6, static_cast<std::int64_t>(group.edit_sequence)),
+          put->bind_blob(7, group.data)}) {
+        if (!bound) {
+            return bound;
+        }
+    }
+    return put->run();
+}
+
+Result<std::optional<StoredLodGroup>>
+TerrainStore::get_lod_group(std::uint32_t level, const std::array<std::int64_t, 3>& cell) {
+    const std::scoped_lock lock{impl_->mutex};
+    const Using get{impl_->statements.get_lod};
+    for (const auto& bound :
+         {get->bind_int(1, static_cast<std::int64_t>(level)), get->bind_int(2, cell[0]),
+          get->bind_int(3, cell[1]), get->bind_int(4, cell[2])}) {
+        if (!bound) {
+            return std::unexpected{bound.error()};
+        }
+    }
+    auto row = get->step();
+    if (!row) {
+        return std::unexpected{std::move(row.error())};
+    }
+    if (!*row) {
+        return std::nullopt;
+    }
+    auto recipe = get->column_int(0);
+    auto sequence = get->column_int(1);
+    auto data = get->column_blob(2);
+    for (const auto* column : {&recipe, &sequence}) {
+        if (!*column) {
+            return std::unexpected{column->error()};
+        }
+    }
+    if (!data) {
+        return std::unexpected{std::move(data.error())};
+    }
+    if (*sequence < 0) {
+        return make_error(
+            ErrorCode::Corrupt,
+            std::format("stored level {} group has edit sequence {}", level, *sequence));
+    }
+    return std::optional{StoredLodGroup{.level = level,
+                                        .cell = cell,
+                                        .recipe = std::bit_cast<std::uint64_t>(*recipe),
+                                        .edit_sequence = static_cast<std::uint64_t>(*sequence),
+                                        .data = std::move(*data)}};
 }
 
 Result<StoreStats> TerrainStore::stats() {

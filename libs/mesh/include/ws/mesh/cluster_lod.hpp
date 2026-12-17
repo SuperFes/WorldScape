@@ -3,6 +3,7 @@
 #include <ws/core/result.hpp>
 #include <ws/dmath/vec3.hpp>
 #include <ws/mesh/distance.hpp>
+#include <ws/mesh/sheet.hpp>
 #include <ws/mesh/triangle_mesh.hpp>
 
 #include <array>
@@ -51,12 +52,18 @@ struct Cluster {
     // whole group. Zero error at level 0.
     double error = 0.0;
     Sphere bounds;
+
+    friend bool operator==(const Cluster&, const Cluster&) = default;
 };
 
 // Where a cluster goes at a level: the cube its bounds' centre falls in.
 using GroupCell = std::array<std::int64_t, 3>;
 [[nodiscard]] GroupCell group_cell(const Sphere& bounds, std::uint32_t level,
                                    const ClusterLodOptions& options) noexcept;
+
+// The cube of space whose clusters group_cell() puts in `cell` at `level`, in mesh units.
+[[nodiscard]] BoxBounds group_cell_box(std::uint32_t level, const GroupCell& cell,
+                                       const ClusterLodOptions& options) noexcept;
 
 // Full detail split into level-0 clusters.
 [[nodiscard]] Result<std::vector<Cluster>> split_into_clusters(const TriangleMesh& mesh,
