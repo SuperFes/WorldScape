@@ -61,3 +61,5 @@ extent_m = 0                 # ground written around the point at startup, as PL
 latitude_deg = 0
 longitude_deg = 0
 file = "export/ground.ply"   # inside [paths].var
+lod_eye_m = 0                # also write the region as level of detail draws it from this high up, coloured by level; 0 for none
+lod_file = "export/ground-lod.ply"

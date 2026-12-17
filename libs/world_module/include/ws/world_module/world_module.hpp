@@ -38,6 +38,10 @@ struct WorldConfig {
         double extent_m = 0.0;
         // Relative paths are inside the run's var directory.
         std::filesystem::path file;
+        // Also write the region as level of detail draws it for an eye this high above the
+        // point, coloured by level; 0 writes none.
+        double lod_eye_m = 0.0;
+        std::filesystem::path lod_file;
     } ground_export;
     // Width of the map drawn at startup and attached to reports; 0 draws none.
     std::uint32_t map_width = 0;
@@ -64,6 +68,8 @@ public:
 private:
     // Writes the ground the config names, keeping a summary for reports.
     [[nodiscard]] Status export_ground(const WorldConfig& config, log::ChannelId channel);
+    [[nodiscard]] Status export_lod(const WorldConfig& config, world::PlanetSurface& surface,
+                                    const dmath::Vec3& direction, log::ChannelId channel);
 
     std::optional<WorldConfig> config_;
     std::unique_ptr<terrain_store::TerrainStore> store_;
@@ -76,6 +82,11 @@ private:
         surface::PatchSource::Counters patches;
     };
     std::optional<ExportDone> exported_;
+    struct LodDone {
+        world::LodExport summary;
+        double ms = 0.0;
+    };
+    std::optional<LodDone> lod_exported_;
     std::vector<std::byte> map_png_;
     report::Reporter* reporter_ = nullptr;
     report::Reporter::ProviderId provider_;

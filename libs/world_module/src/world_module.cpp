@@ -27,8 +27,8 @@ constexpr std::array<std::string_view, 15> known_keys{
 
 constexpr std::array<std::string_view, 2> surface_keys{"edge_m", "patch_size_m"};
 
-constexpr std::array<std::string_view, 4> export_keys{"latitude_deg", "longitude_deg", "extent_m",
-                                                      "file"};
+constexpr std::array<std::string_view, 6> export_keys{"latitude_deg", "longitude_deg", "extent_m",
+                                                      "file",         "lod_eye_m",     "lod_file"};
 
 constexpr std::array<std::string_view, 6> tectonics_keys{"cells",
                                                          "plates",
@@ -238,6 +238,20 @@ Result<world::SurfaceSettings> read_surface(const Config& section) {
     return out;
 }
 
+// Writes the file, making its directory first.
+Status write_into(const std::filesystem::path& file, std::span<const std::byte> data) {
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+    if (ec) {
+        return make_error(ErrorCode::Io, std::format("cannot create {}: {}",
+                                                     file.parent_path().string(), ec.message()));
+    }
+    if (auto written = write_file(file, data); !written) {
+        return std::unexpected{std::move(written.error())};
+    }
+    return {};
+}
+
 Result<WorldConfig::GroundExport> read_export(const Config& section,
                                               const engine::ModulePaths& paths) {
     auto table = section.section_or_empty("export");
@@ -252,19 +266,25 @@ Result<WorldConfig::GroundExport> read_export(const Config& section,
         .latitude_deg = read.get_or<double>("latitude_deg", 0.0),
         .longitude_deg = read.get_or<double>("longitude_deg", 0.0),
         .extent_m = read.get_or<double>("extent_m", 0.0),
-        .file = std::filesystem::path{read.get_or<std::string>("file", "export/ground.ply")}};
+        .file = std::filesystem::path{read.get_or<std::string>("file", "export/ground.ply")},
+        .lod_eye_m = read.get_or<double>("lod_eye_m", 0.0),
+        .lod_file =
+            std::filesystem::path{read.get_or<std::string>("lod_file", "export/ground-lod.ply")}};
     if (auto status = read.status(); !status) {
         return std::unexpected{std::move(status.error())};
     }
     if (!(std::abs(out.latitude_deg) <= 90.0) || !(std::abs(out.longitude_deg) <= 180.0) ||
-        !(out.extent_m >= 0.0) || !std::isfinite(out.extent_m)) {
+        !(out.extent_m >= 0.0) || !std::isfinite(out.extent_m) || !(out.lod_eye_m >= 0.0) ||
+        !std::isfinite(out.lod_eye_m)) {
         return make_error(ErrorCode::InvalidArgument,
                           std::format("{}: '{}' needs latitude_deg within 90, longitude_deg "
-                                      "within 180 and extent_m not negative",
+                                      "within 180, and extent_m and lod_eye_m not negative",
                                       table->source(), table->prefix()));
     }
-    if (out.file.is_relative()) {
-        out.file = (paths.var / out.file).lexically_normal();
+    for (std::filesystem::path* file : {&out.file, &out.lod_file}) {
+        if (file->is_relative()) {
+            *file = (paths.var / *file).lexically_normal();
+        }
     }
     return out;
 }
@@ -430,15 +450,8 @@ Status WorldModule::export_ground(const WorldConfig& config, log::ChannelId chan
     if (!exported) {
         return std::unexpected{std::move(exported.error())};
     }
-    std::error_code ec;
-    std::filesystem::create_directories(where.file.parent_path(), ec);
-    if (ec) {
-        return make_error(
-            ErrorCode::Io,
-            std::format("cannot create {}: {}", where.file.parent_path().string(), ec.message()));
-    }
-    if (auto written = write_file(where.file, exported->ply); !written) {
-        return std::unexpected{std::move(written.error())};
+    if (auto written = write_into(where.file, exported->ply); !written) {
+        return written;
     }
     exported->ply.clear();
     exported_ = ExportDone{
@@ -448,6 +461,30 @@ Status WorldModule::export_ground(const WorldConfig& config, log::ChannelId chan
               "triangles",
               where.extent_m, where.latitude_deg, where.longitude_deg, where.file.string(),
               exported_->ms, exported_->summary.triangles);
+    if (where.lod_eye_m > 0.0) {
+        return export_lod(config, *surface,
+                          {.x = lat.cos * lon.cos, .y = lat.cos * lon.sin, .z = lat.sin}, channel);
+    }
+    return {};
+}
+
+Status WorldModule::export_lod(const WorldConfig& config, world::PlanetSurface& surface,
+                               const dmath::Vec3& direction, log::ChannelId channel) {
+    const auto started = std::chrono::steady_clock::now();
+    const WorldConfig::GroundExport& where = config.ground_export;
+    auto exported =
+        world::export_lod(surface, direction, where.extent_m, where.lod_eye_m, config.threads);
+    if (!exported) {
+        return std::unexpected{std::move(exported.error())};
+    }
+    if (auto written = write_into(where.lod_file, exported->file.ply); !written) {
+        return written;
+    }
+    exported->file.ply.clear();
+    lod_exported_ = LodDone{.summary = std::move(*exported), .ms = elapsed_ms(started)};
+    log::info(channel, "ground as seen from {} m up written to {} in {:.1f} ms: {} of {} triangles",
+              where.lod_eye_m, where.lod_file.string(), lod_exported_->ms,
+              lod_exported_->summary.file.triangles, lod_exported_->summary.full_triangles);
     return {};
 }
 
@@ -491,6 +528,24 @@ void WorldModule::report(report::Section& section) const {
                     std::format("{} built, {} read, {} rebuilt from another recipe, {} edits "
                                 "applied",
                                 e.patches.built, e.patches.read, e.patches.stale, e.patches.edits));
+    }
+    if (lod_exported_) {
+        const auto& e = *lod_exported_;
+        std::string levels;
+        for (std::size_t l = 0; l < e.summary.triangles_by_level.size(); ++l) {
+            levels += std::format("{}{}", l == 0 ? "" : ", ", e.summary.triangles_by_level[l]);
+        }
+        section.add("ground lod export",
+                    std::format("{} from {} m up: {} of {} full-detail triangles drawn, by level "
+                                "[{}], top level {}, in {:.1f} ms",
+                                config_->ground_export.lod_file.string(),
+                                config_->ground_export.lod_eye_m, e.summary.file.triangles,
+                                e.summary.full_triangles, levels, e.summary.top, e.ms));
+        section.add("ground lod groups",
+                    std::format("{} built, {} read, {} kept after edits, {} stale, {} patches",
+                                e.summary.groups.built, e.summary.groups.read,
+                                e.summary.groups.kept, e.summary.groups.stale,
+                                e.summary.groups.patches));
     }
     if (map_) {
         section.add("map", std::format("{}x{} from depth {}, {} chunks read, ground {:.1f} to "

@@ -125,3 +125,30 @@ TEST_CASE("a surface needs a generated planet and patches the octree has", "[wor
     CHECK_FALSE(PlanetSurface::open(s, cache, {.edge_m = 2.0, .patch_size_m = 10.0}));
     CHECK_FALSE(PlanetSurface::open(s, cache, {.edge_m = 0.0, .patch_size_m = 16.0}));
 }
+
+TEST_CASE("level of detail is exported coarser from further away", "[world][surface][lod]") {
+    auto s = store();
+    REQUIRE(generate(s, test::small_planet()));
+    OperationCache cache;
+    auto surface = unwrap(PlanetSurface::open(s, cache, coarse));
+    const model::Vec3 where{.x = 0.3, .y = -0.4, .z = 0.8};
+    const auto near = unwrap(export_lod(surface, where, 5.0, 2.0, 2));
+    const auto far = unwrap(export_lod(surface, where, 5.0, 400.0, 2));
+    REQUIRE(near.full_triangles > 0);
+    CHECK(near.full_triangles == far.full_triangles);
+    const auto drawn = [](const LodExport& e) {
+        std::size_t n = 0;
+        for (const std::size_t t : e.triangles_by_level) {
+            n += t;
+        }
+        return n;
+    };
+    CHECK(drawn(far) < drawn(near));
+    CHECK(drawn(near) <= near.full_triangles);
+    CHECK(far.triangles_by_level.size() > 1);
+    CHECK(far.file.triangles == drawn(far));
+    // The second export read the groups the first one built.
+    CHECK(far.groups.read > 0);
+    CHECK(far.groups.built == 0);
+    CHECK_FALSE(export_lod(surface, where, 5.0, 0.0, 2));
+}

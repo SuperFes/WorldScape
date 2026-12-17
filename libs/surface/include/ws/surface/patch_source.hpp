@@ -68,6 +68,7 @@ public:
     // compression contexts and counters of its own.
     [[nodiscard]] Result<PatchSource> another() const;
     [[nodiscard]] const Counters& counters() const noexcept { return counters_; }
+    [[nodiscard]] const Settings& settings() const noexcept { return settings_; }
 
 private:
     PatchSource(terrain_store::TerrainStore& store, model::Evaluator field,
