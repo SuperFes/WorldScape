@@ -157,6 +157,8 @@ public:
     [[nodiscard]] Result<bool> erase_patch(spatial::CellKey key);
     // Inserts or replaces a level-of-detail group.
     [[nodiscard]] Status put_lod_group(const StoredLodGroup& group);
+    // Many in one transaction: all or none.
+    [[nodiscard]] Status put_lod_groups(std::span<const StoredLodGroup> groups);
     // nullopt when the group was never stored.
     [[nodiscard]] Result<std::optional<StoredLodGroup>>
     get_lod_group(std::uint32_t level, const std::array<std::int64_t, 3>& cell);

@@ -1140,23 +1140,38 @@ Result<bool> TerrainStore::erase_patch(spatial::CellKey key) {
 }
 
 Status TerrainStore::put_lod_group(const StoredLodGroup& group) {
-    if (group.edit_sequence >
-        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-        return make_error(ErrorCode::OutOfRange, "edit sequence does not fit the store");
-    }
-    const std::scoped_lock lock{impl_->mutex};
-    const Using put{impl_->statements.put_lod};
-    for (const auto& bound :
-         {put->bind_int(1, static_cast<std::int64_t>(group.level)), put->bind_int(2, group.cell[0]),
-          put->bind_int(3, group.cell[1]), put->bind_int(4, group.cell[2]),
-          put->bind_int(5, std::bit_cast<std::int64_t>(group.recipe)),
-          put->bind_int(6, static_cast<std::int64_t>(group.edit_sequence)),
-          put->bind_blob(7, group.data)}) {
-        if (!bound) {
-            return bound;
+    return put_lod_groups(std::span{&group, 1});
+}
+
+Status TerrainStore::put_lod_groups(std::span<const StoredLodGroup> groups) {
+    for (const StoredLodGroup& group : groups) {
+        if (group.edit_sequence >
+            static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+            return make_error(ErrorCode::OutOfRange, "edit sequence does not fit the store");
         }
     }
-    return put->run();
+    const std::scoped_lock lock{impl_->mutex};
+    auto tx = sqlite::Transaction::begin(impl_->db);
+    if (!tx) {
+        return std::unexpected{std::move(tx.error())};
+    }
+    for (const StoredLodGroup& group : groups) {
+        const Using put{impl_->statements.put_lod};
+        for (const auto& bound : {put->bind_int(1, static_cast<std::int64_t>(group.level)),
+                                  put->bind_int(2, group.cell[0]), put->bind_int(3, group.cell[1]),
+                                  put->bind_int(4, group.cell[2]),
+                                  put->bind_int(5, std::bit_cast<std::int64_t>(group.recipe)),
+                                  put->bind_int(6, static_cast<std::int64_t>(group.edit_sequence)),
+                                  put->bind_blob(7, group.data)}) {
+            if (!bound) {
+                return bound;
+            }
+        }
+        if (Status ran = put->run(); !ran) {
+            return ran;
+        }
+    }
+    return tx->commit();
 }
 
 Result<std::optional<StoredLodGroup>>

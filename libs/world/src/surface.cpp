@@ -170,7 +170,14 @@ Result<surface::LodSource> PlanetSurface::lod(const mesh::ClusterLodOptions& opt
         {.recipe = surface::lod_recipe(source_.settings().recipe, options),
          .options = options,
          .patch_depth = depth_,
-         .threads = threads});
+         .threads = threads,
+         .prefetch = [this, threads](std::span<const spatial::CellKey> keys) -> Status {
+             auto built = patches(keys, threads);
+             if (!built) {
+                 return std::unexpected{std::move(built).error()};
+             }
+             return {};
+         }});
 }
 
 Result<Vec3> PlanetSurface::ground_point(const Vec3& direction) const {
@@ -282,20 +289,13 @@ Result<LodExport> export_lod(PlanetSurface& surface, const Vec3& direction, doub
         return std::unexpected{std::move(origin.error())};
     }
     const mesh::ClusterLodOptions options{};
-    // The coarsest level whose cells span the region twice over, so few groups cover it.
+    // The coarsest level whose cells are as wide as the region: few groups cover it, and the
+    // ground they draw on reaches little beyond it.
     LodExport out;
     double size = options.group_size;
-    while (size < 2.0 * extent) {
+    while (size < extent) {
         size *= std::numbers::sqrt2;
         ++out.top;
-    }
-    // Patches the groups are built from, made on many threads before the groups need them.
-    auto cells = surface.cells_around(*origin, extent + size);
-    if (!cells) {
-        return std::unexpected{std::move(cells.error())};
-    }
-    if (auto built = surface.patches(*cells, threads); !built) {
-        return std::unexpected{std::move(built.error())};
     }
     auto lod = surface.lod(options, threads);
     if (!lod) {
@@ -323,8 +323,8 @@ Result<LodExport> export_lod(PlanetSurface& surface, const Vec3& direction, doub
         meshes.push_back(std::move(d.cluster.mesh));
     }
     out.full_triangles = 0;
-    auto full = lod->select({.eye = view.eye, .pixels_per_unit = 1e30, .pixel_error = 0.5},
-                                  out.top, {.min = *origin - half, .max = *origin + half});
+    auto full = lod->select({.eye = view.eye, .pixels_per_unit = 1e30, .pixel_error = 0.5}, out.top,
+                            {.min = *origin - half, .max = *origin + half});
     if (!full) {
         return std::unexpected{std::move(full.error())};
     }

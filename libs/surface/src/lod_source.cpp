@@ -6,12 +6,18 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <format>
 #include <utility>
 
 namespace ws::surface {
 
 namespace {
+
+double ms_since(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+        .count();
+}
 
 // Centres land on a cell's side only to within rounding: look this much (metres) past it.
 constexpr double margin_m = 1e-3;
@@ -61,6 +67,14 @@ Result<spatial::WorldBox> world_box(const spatial::OctreeFrame& frame, const mes
                              .max = {.x = high->x + 1, .y = high->y + 1, .z = high->z + 1}};
 }
 
+bool touches(const mesh::Sphere& sphere, const mesh::BoxBounds& box) {
+    const dmath::Vec3& c = sphere.centre;
+    const dmath::Vec3 outside{.x = std::max({box.min.x - c.x, 0.0, c.x - box.max.x}),
+                              .y = std::max({box.min.y - c.y, 0.0, c.y - box.max.y}),
+                              .z = std::max({box.min.z - c.z, 0.0, c.z - box.max.z})};
+    return dmath::dot(outside, outside) <= sphere.radius * sphere.radius;
+}
+
 std::uint64_t hash_members(std::span<const ClusterRef> refs,
                            std::span<const mesh::Cluster> clusters) {
     std::uint64_t h = hash_clusters(clusters);
@@ -87,10 +101,10 @@ std::uint64_t lod_recipe(std::uint64_t patch_recipe,
                        std::bit_cast<std::uint64_t>(options.measure.relative_tolerance));
 }
 
-LodSource::LodSource(terrain_store::TerrainStore& store, PatchSource& patches,
-                     const Settings& settings, std::uint64_t sequence, zstd::Compressor compressor,
+LodSource::LodSource(terrain_store::TerrainStore& store, PatchSource& patches, Settings settings,
+                     std::uint64_t sequence, zstd::Compressor compressor,
                      zstd::Decompressor decompressor) noexcept
-    : store_(&store), patches_(&patches), settings_(settings), sequence_(sequence),
+    : store_(&store), patches_(&patches), settings_(std::move(settings)), sequence_(sequence),
       compressor_(std::move(compressor)), decompressor_(std::move(decompressor)) {}
 
 Result<LodSource> LodSource::create(terrain_store::TerrainStore& store, PatchSource& patches,
@@ -136,9 +150,12 @@ Status LodSource::ensure(const std::vector<Key>& wanted) {
         }
         std::vector<Job> jobs;
         std::set<Key> next;
+        const auto planning = std::chrono::steady_clock::now();
         if (Status planned = plan(pending, jobs, next); !planned) {
             return planned;
         }
+        counters_.plan_ms += ms_since(planning);
+        ++counters_.rounds;
         if (jobs.empty() && next == pending) {
             return make_error(ErrorCode::Unknown, "level of detail groups wait on one another");
         }
@@ -278,6 +295,7 @@ Result<std::optional<LodSource::Job>> LodSource::prepare(const Key& key, Missing
 
 Status LodSource::run(std::vector<Job>& jobs) {
     // Simplifying is the costly part and depends on nothing but the job, so it alone spreads.
+    const auto simplifying = std::chrono::steady_clock::now();
     Status simplified = parallel_for(jobs.size(), settings_.threads, "lod", [&](std::size_t i) {
         Job& job = jobs[i];
         if (job.simplify) {
@@ -288,15 +306,30 @@ Status LodSource::run(std::vector<Job>& jobs) {
     if (!simplified) {
         return simplified;
     }
+    counters_.simplify_ms += ms_since(simplifying);
+    const auto storing = std::chrono::steady_clock::now();
+    std::vector<terrain_store::StoredLodGroup> rows;
+    rows.reserve(jobs.size());
     for (Job& job : jobs) {
-        if (Status done = finish(job); !done) {
-            return done;
+        auto row = finish(job);
+        if (!row) {
+            return std::unexpected{std::move(row).error()};
         }
+        rows.push_back(std::move(*row));
     }
+    // One transaction for the round: a commit per group would cost more than building it.
+    if (Status put = store_->put_lod_groups(rows); !put) {
+        return put;
+    }
+    for (Job& job : jobs) {
+        stale_.erase(job.key);
+        groups_.insert_or_assign(job.key, std::move(job.out));
+    }
+    counters_.store_ms += ms_since(storing);
     return {};
 }
 
-Status LodSource::finish(Job& job) {
+Result<terrain_store::StoredLodGroup> LodSource::finish(Job& job) {
     LodGroup& out = job.out;
     if (job.simplify) {
         if (!job.result) {
@@ -314,29 +347,27 @@ Status LodSource::finish(Job& job) {
     if (!encoded) {
         return std::unexpected{std::move(encoded).error()};
     }
-    if (Status put = store_->put_lod_group({.level = out.level,
-                                            .cell = out.cell,
-                                            .recipe = settings_.recipe,
-                                            .edit_sequence = sequence_,
-                                            .data = std::move(*encoded)});
-        !put) {
-        return put;
-    }
-    stale_.erase(job.key);
-    groups_.insert_or_assign(job.key, std::move(out));
-    return {};
+    return terrain_store::StoredLodGroup{.level = out.level,
+                                         .cell = out.cell,
+                                         .recipe = settings_.recipe,
+                                         .edit_sequence = sequence_,
+                                         .data = std::move(*encoded)};
 }
 
 Result<bool> LodSource::gather(const Key& key, Gathered& out, Missing& missing) {
     const std::uint32_t level = std::get<0>(key);
     const mesh::BoxBounds box =
         grown(mesh::group_cell_box(level, cell_of(key), settings_.options), margin_m);
-    auto near = ground_near(box);
-    if (!near) {
-        return std::unexpected{std::move(near).error()};
+    auto reach = patch_reach(box);
+    if (!reach) {
+        return std::unexpected{std::move(reach).error()};
     }
-    out.reach = near->reach;
-    if (!near->ground) {
+    out.reach = *reach;
+    auto ground = has_ground(key);
+    if (!ground) {
+        return std::unexpected{std::move(ground).error()};
+    }
+    if (!*ground) {
         return true;
     }
     if (level == 0) {
@@ -382,12 +413,11 @@ Result<std::vector<LodSource::Key>> LodSource::cells_with_ground(std::uint32_t l
                                                                  const mesh::BoxBounds& box) {
     std::vector<Key> out;
     for (const Key& k : cells_meeting(level, box)) {
-        auto near = ground_near(
-            grown(mesh::group_cell_box(level, cell_of(k), settings_.options), margin_m));
-        if (!near) {
-            return std::unexpected{std::move(near).error()};
+        auto ground = has_ground(k);
+        if (!ground) {
+            return std::unexpected{std::move(ground).error()};
         }
-        if (near->ground) {
+        if (*ground) {
             out.push_back(k);
         }
     }
@@ -530,23 +560,33 @@ LodSource::patch_clusters(const std::array<std::int64_t, 3>& place) {
         }
         clusters = std::move(*split);
     }
+    for (const mesh::Cluster& c : clusters) {
+        const dmath::Vec3 r{.x = c.bounds.radius, .y = c.bounds.radius, .z = c.bounds.radius};
+        for (const Key& k : cells_meeting(
+                 0, grown({.min = c.bounds.centre - r, .max = c.bounds.centre + r}, margin_m))) {
+            if (touches(c.bounds, cell_box(k))) {
+                touched_.insert(k);
+            }
+        }
+    }
     ++counters_.patches;
     return &patch_clusters_.emplace(place, std::move(clusters)).first->second;
 }
 
-Result<LodSource::Near> LodSource::ground_near(const mesh::BoxBounds& box) {
+Result<spatial::WorldBox> LodSource::patch_reach(const mesh::BoxBounds& box) {
     auto wb = world_box(store_->planet().frame, box);
     if (!wb) {
         return std::unexpected{std::move(wb).error()};
     }
-    Near out{.ground = false, .reach = *wb};
+    spatial::WorldBox out = *wb;
     const spatial::OctreeFrame& frame = store_->planet().frame;
     const auto span = frame.overlapping(*wb, settings_.patch_depth);
     if (!span) {
         return out;
     }
     for (const spatial::CellKey& k : span->keys()) {
-        out.reach = unite(out.reach, frame.bounds(k));
+        out = unite(out, frame.bounds(k));
+        // Loaded so the cells their clusters touch are known.
         const spatial::CellCoord c = k.coord();
         auto clusters =
             patch_clusters({static_cast<std::int64_t>(c.x), static_cast<std::int64_t>(c.y),
@@ -554,9 +594,86 @@ Result<LodSource::Near> LodSource::ground_near(const mesh::BoxBounds& box) {
         if (!clusters) {
             return std::unexpected{std::move(clusters).error()};
         }
-        out.ground = out.ground || !(*clusters)->empty();
     }
     return out;
+}
+
+Result<bool> LodSource::has_ground(const Key& key) {
+    if (const auto known = ground_.find(key); known != ground_.end()) {
+        return known->second;
+    }
+    // A cell can hold members only if a cell below it can, down to level 0, where a cluster of
+    // full detail must touch it. Gathered top down, settled bottom up.
+    const std::uint32_t level = std::get<0>(key);
+    std::vector<std::set<Key>> cone(level + 1);
+    cone[level].insert(key);
+    for (std::uint32_t l = level; l > 0; --l) {
+        for (const Key& k : cone[l]) {
+            for (const Key& below : cells_meeting(l - 1, cell_box(k))) {
+                if (!ground_.contains(below)) {
+                    cone[l - 1].insert(below);
+                }
+            }
+        }
+    }
+    if (Status fetched = prefetch_under(cone[0]); !fetched) {
+        return std::unexpected{std::move(fetched).error()};
+    }
+    for (std::uint32_t l = 0; l <= level; ++l) {
+        for (const Key& k : cone[l]) {
+            auto ground = settle_ground(k);
+            if (!ground) {
+                return std::unexpected{std::move(ground).error()};
+            }
+            ground_.emplace(k, *ground);
+        }
+    }
+    return ground_.at(key);
+}
+
+Status LodSource::prefetch_under(const std::set<Key>& cells) {
+    if (!settings_.prefetch) {
+        return {};
+    }
+    const spatial::OctreeFrame& frame = store_->planet().frame;
+    std::set<spatial::CellKey> wanted;
+    for (const Key& k : cells) {
+        auto wb = world_box(frame, cell_box(k));
+        if (!wb) {
+            return std::unexpected{std::move(wb).error()};
+        }
+        const auto span = frame.overlapping(*wb, settings_.patch_depth);
+        for (const spatial::CellKey& p : span ? span->keys() : std::vector<spatial::CellKey>{}) {
+            const spatial::CellCoord c = p.coord();
+            if (!patch_clusters_.contains({static_cast<std::int64_t>(c.x),
+                                           static_cast<std::int64_t>(c.y),
+                                           static_cast<std::int64_t>(c.z)})) {
+                wanted.insert(p);
+            }
+        }
+    }
+    if (wanted.empty()) {
+        return {};
+    }
+    const std::vector<spatial::CellKey> keys(wanted.begin(), wanted.end());
+    return settings_.prefetch(keys);
+}
+
+Result<bool> LodSource::settle_ground(const Key& key) {
+    const std::uint32_t level = std::get<0>(key);
+    if (level == 0) {
+        // Every patch the cell meets is loaded, so every cluster that could touch it is known.
+        if (auto reach = patch_reach(cell_box(key)); !reach) {
+            return std::unexpected{std::move(reach).error()};
+        }
+        return touched_.contains(key);
+    }
+    return std::ranges::any_of(cells_meeting(level - 1, cell_box(key)),
+                               [&](const Key& below) { return ground_.at(below); });
+}
+
+mesh::BoxBounds LodSource::cell_box(const Key& key) const {
+    return grown(mesh::group_cell_box(std::get<0>(key), cell_of(key), settings_.options), margin_m);
 }
 
 std::vector<LodSource::Key> LodSource::cells_meeting(std::uint32_t level,

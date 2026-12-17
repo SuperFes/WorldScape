@@ -70,7 +70,8 @@ ws::mesh::ClusterLodOptions options() {
 }
 
 LodSource::Settings settings(std::uint64_t recipe = 11) {
-    return {.recipe = recipe, .options = options(), .patch_depth = depth};
+    return {
+        .recipe = recipe, .options = options(), .patch_depth = depth, .threads = 1, .prefetch = {}};
 }
 
 constexpr std::uint32_t top = 2;
@@ -250,4 +251,24 @@ TEST_CASE("groups come out the same on any number of threads", "[surface][lod]")
     CHECK(unwrap(parallel.select(view_from(5.0), top, region())) ==
           unwrap(serial.select(view_from(5.0), top, region())));
     CHECK(parallel.counters().built == serial.counters().built);
+}
+
+TEST_CASE("patches are handed to the prefetch before they are read", "[surface][lod]") {
+    World world;
+    auto patches = world.patches();
+    std::size_t asked = 0;
+    std::set<ws::spatial::CellKey> seen;
+    LodSource::Settings with = settings();
+    with.prefetch = [&](std::span<const ws::spatial::CellKey> keys) -> ws::Status {
+        ++asked;
+        for (const auto& k : keys) {
+            CHECK(k.depth() == depth);
+            CHECK(seen.insert(k).second);
+        }
+        return {};
+    };
+    auto lod = unwrap(LodSource::create(world.store, patches, with));
+    REQUIRE_FALSE(unwrap(lod.select(view_from(30.0), top, region())).empty());
+    CHECK(asked > 0);
+    CHECK(seen.size() >= lod.counters().patches / 2);
 }

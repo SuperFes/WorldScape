@@ -49,8 +49,8 @@ public:
                                                                      double extent) const;
     [[nodiscard]] surface::PatchSource::Counters counters() const noexcept;
     // The ground's level of detail, built from this surface's patches on its own thread, with
-    // groups simplified on up to `threads` (zero: one per hardware thread). The surface must
-    // outlive it.
+    // groups simplified and the patches it needs built on up to `threads` (zero: one per
+    // hardware thread). The surface must outlive it and stay where it is.
     [[nodiscard]] Result<surface::LodSource> lod(const mesh::ClusterLodOptions& options,
                                                  unsigned threads);
     // How many operations generation recorded, which edits follow.

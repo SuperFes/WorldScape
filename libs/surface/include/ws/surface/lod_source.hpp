@@ -9,9 +9,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <tuple>
 #include <vector>
 
@@ -43,6 +45,9 @@ public:
         std::uint8_t patch_depth = 0;
         // Threads groups are simplified on; zero for one per hardware thread.
         unsigned threads = 1;
+        // Given the patches about to be read, builds those not yet stored, perhaps many at once.
+        // Without it each is built when first read.
+        std::function<Status(std::span<const spatial::CellKey>)> prefetch;
     };
 
     struct Counters {
@@ -53,6 +58,12 @@ public:
         // Stored from another recipe or reached by an edit since.
         std::size_t stale = 0;
         std::size_t patches = 0;
+        // Rounds of building, and where their time went: finding what each group needs,
+        // simplifying, and storing.
+        std::size_t rounds = 0;
+        double plan_ms = 0.0;
+        double simplify_ms = 0.0;
+        double store_ms = 0.0;
     };
 
     // Up to date with every edit recorded by the time it is made.
@@ -74,13 +85,8 @@ private:
     using Key = std::tuple<std::uint32_t, std::int64_t, std::int64_t, std::int64_t>;
     using Missing = std::vector<Key>;
     struct Gathered;
-    struct Near {
-        bool ground = false;
-        // Every patch the box overlaps.
-        spatial::WorldBox reach;
-    };
 
-    LodSource(terrain_store::TerrainStore& store, PatchSource& patches, const Settings& settings,
+    LodSource(terrain_store::TerrainStore& store, PatchSource& patches, Settings settings,
               std::uint64_t sequence, zstd::Compressor compressor,
               zstd::Decompressor decompressor) noexcept;
 
@@ -101,7 +107,8 @@ private:
     // Nothing while something it needs is missing.
     [[nodiscard]] Result<std::optional<Job>> prepare(const Key& key, Missing& missing);
     [[nodiscard]] Status run(std::vector<Job>& jobs);
-    [[nodiscard]] Status finish(Job& job);
+    // The job's group as stored, its result taken in.
+    [[nodiscard]] Result<terrain_store::StoredLodGroup> finish(Job& job);
     [[nodiscard]] Result<bool> gather(const Key& key, Gathered& out, Missing& missing);
     [[nodiscard]] Status gather_patches(const Key& key, const mesh::BoxBounds& box, Gathered& out);
     [[nodiscard]] Result<bool> gather_lower(const Key& key, const mesh::BoxBounds& box,
@@ -112,7 +119,16 @@ private:
     [[nodiscard]] Result<const mesh::Cluster*> find(const ClusterRef& ref, Missing& missing);
     [[nodiscard]] Result<const std::vector<mesh::Cluster>*>
     patch_clusters(const std::array<std::int64_t, 3>& place);
-    [[nodiscard]] Result<Near> ground_near(const mesh::BoxBounds& box);
+    // Every patch the box meets, which this loads.
+    [[nodiscard]] Result<spatial::WorldBox> patch_reach(const mesh::BoxBounds& box);
+    // Whether the cell could hold members: false for the empty space around the ground.
+    [[nodiscard]] Result<bool> has_ground(const Key& key);
+    // Hands the patches under the level-0 cells not yet read to the prefetch, if any.
+    [[nodiscard]] Status prefetch_under(const std::set<Key>& cells);
+    // The same, for a cell whose cells below are all settled.
+    [[nodiscard]] Result<bool> settle_ground(const Key& key);
+    // The cell's box, grown by the margin rounding needs.
+    [[nodiscard]] mesh::BoxBounds cell_box(const Key& key) const;
     [[nodiscard]] Result<bool> edited(const spatial::WorldBox& reach, std::uint64_t after);
     [[nodiscard]] std::vector<Key> cells_meeting(std::uint32_t level,
                                                  const mesh::BoxBounds& box) const;
@@ -130,6 +146,9 @@ private:
     // Stored but out of date: kept to compare with what rebuilding gathers.
     std::map<Key, LodGroup> stale_;
     std::set<Key> looked_up_;
+    std::map<Key, bool> ground_;
+    // Level-0 cells a cluster of a loaded patch touches.
+    std::set<Key> touched_;
     std::map<std::array<std::int64_t, 3>, std::vector<mesh::Cluster>> patch_clusters_;
     Counters counters_;
 };

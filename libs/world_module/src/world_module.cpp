@@ -542,10 +542,14 @@ void WorldModule::report(report::Section& section) const {
                                 config_->ground_export.lod_eye_m, e.summary.file.triangles,
                                 e.summary.full_triangles, levels, e.summary.top, e.ms));
         section.add("ground lod groups",
-                    std::format("{} built, {} read, {} kept after edits, {} stale, {} patches",
+                    std::format("{} built, {} read, {} kept after edits, {} stale, {} patches; "
+                                "{} rounds: {:.0f} ms finding inputs, {:.0f} ms simplifying, "
+                                "{:.0f} ms storing",
                                 e.summary.groups.built, e.summary.groups.read,
                                 e.summary.groups.kept, e.summary.groups.stale,
-                                e.summary.groups.patches));
+                                e.summary.groups.patches, e.summary.groups.rounds,
+                                e.summary.groups.plan_ms, e.summary.groups.simplify_ms,
+                                e.summary.groups.store_ms));
     }
     if (map_) {
         section.add("map", std::format("{}x{} from depth {}, {} chunks read, ground {:.1f} to "
